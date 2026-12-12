@@ -68,7 +68,47 @@ async function run(op,args={},msg=''){
 }
 window.signout=async()=>{await queue;try{await rpc('logout')}catch(e){say('Signed out on this device.')}clearSession()}
 login=()=>run('student',{id:$('login').value.trim()})
-window.auth=op=>run(op,{email:$('email').value,password:$('pw').value})
+function attachTeacherForm(){
+ const register=new URLSearchParams(window.location.search).get('register')==='1'
+ const box=document.querySelector('.loginbox')
+ const form=document.createElement('form')
+ form.className='loginbox teacher-access'
+ form.id='teacher-access'
+ form.method='post'
+ form.innerHTML=`<h3>${register?'Create a teacher account':'Teacher sign in'}</h3>
+ <a class="mode-link" href="${register?'?signin=1':'?register=1'}">${register?'Already registered? Sign in':'New teacher? Create an account →'}</a>
+ <label for="email">Email address</label><input type="email" id="email" required autocomplete="username" autocapitalize="none" maxlength="254" placeholder="School or personal email">
+ <label for="pw">${register?'Choose a new password':'Password'}</label><input type="password" id="pw" required minlength="10" autocomplete="${register?'new-password':'current-password'}" aria-describedby="pwHelp">
+ <small id="pwHelp">${register?'Use at least 10 characters. Choose a password just for English Explorers.':'Use your English Explorers password.'}</small>
+ <div id="teacherMsg" role="alert"></div>
+ <button class="teacher-submit" type="submit">${register?'Create teacher account':'Sign in'}</button>`
+ box.insertAdjacentElement(register||window.location.search.includes('signin=1')?'beforebegin':'afterend',form)
+ const submit=form.querySelector('button')
+ form.addEventListener('submit',async event=>{
+  event.preventDefault()
+  if(busy)return
+  const email=$('email').value.trim(),password=$('pw').value
+  const message=$('teacherMsg')
+  const action=register?'register':'login'
+  if(new TextEncoder().encode(password).length>72){
+   message.textContent='Your password is too long. Please use up to 72 bytes.';return
+  }
+  busy=true;say();submit.disabled=true
+  const label=submit.textContent
+  submit.textContent=register?'Creating account…':'Signing in…'
+  message.textContent=''
+  try{
+   const response=await rpc(action,{email,password})
+   if(!response.email||!response.token)throw Error('Please try again. No session was returned.')
+   history.replaceState(null,'',window.location.pathname)
+   apply(response)
+   if(register)say('Your teacher account is ready. Create your first class below.')
+  }catch(e){
+   message.textContent=e.message==='Check your email and password.'?'Check your email and password. If you are new, select Create an account above.':e.message
+   if(e.message.startsWith('Email already registered'))message.textContent='This email already has an English Explorers account. Select Sign in above.'
+  }finally{busy=false;submit.disabled=false;submit.textContent=label}
+ })
+}
 window.loadClass=id=>{silence();return run('load',{cid:id||cid})}
 window.createClass=()=>run('create',{label:$('label').value})
 window.importRows=async rows=>{
@@ -97,7 +137,7 @@ render=()=>{
  if(account&&view!=='board')return teacher()
  baseRender()
  if(!account&&!sid){
- document.querySelector('.loginbox').insertAdjacentHTML('afterend',`<form class=loginbox onsubmit="event.preventDefault();auth(event.submitter.value)"><label for=email>Teacher centre</label><input type=email id=email required autocomplete=username placeholder="Email address"><input type=password id=pw required minlength=10 autocomplete=current-password placeholder="Password · 10+ characters"><div class=loginrow><button value=login>Sign in</button><button value=register>Create teacher account</button></div></form>`)
+ attachTeacherForm()
  }else if(sid){
  document.querySelector('#app .hero nav')?.remove()
  if(view==='lesson'&&lesson>0)document.querySelectorAll('.route span').forEach((el,j)=>{let btn=document.createElement('button');btn.className=j===station?'':'alt';btn.textContent=el.textContent;btn.onclick=()=>jump(j);el.replaceWith(btn)})
@@ -221,7 +261,7 @@ function clearInitial(){db.students=[];db.records={};if(token)run('load').then((
 .replace('selected=${i};render()','choose(${i})')
 .replace('Finish & collect stamp','Save & check stations')
 .replace('String(v).replaceAll','String(v).replace(/^[=+@-]/,m=>String.fromCharCode(39)+m).replaceAll')
-.replace('</head>','<style>.dest{display:flex;align-items:center;gap:8px;flex-wrap:wrap;padding:12px 0;border-bottom:1px solid #dedbcd}.dest b{flex:1;min-width:155px}.hero select{color:#173d3b}.loginbox button{white-space:normal}.loginbox input{background:white;color:#173d3b}table{width:100%;text-align:left}td,th{padding:9px;overflow-wrap:anywhere}form.loginbox{margin-top:12px}.route{display:flex;gap:6px;flex-wrap:wrap}button:hover{filter:brightness(.93)}</style></head>')
+.replace('</head>','<style>.dest{display:flex;align-items:center;gap:8px;flex-wrap:wrap;padding:12px 0;border-bottom:1px solid #dedbcd}.dest b{flex:1;min-width:155px}.hero select{color:#173d3b}.loginbox button{white-space:normal}.loginbox input{background:white;color:#173d3b}table{width:100%;text-align:left}td,th{padding:9px;overflow-wrap:anywhere}form.teacher-access{margin-top:18px}.teacher-access h3{font:700 23px Georgia;color:#173e40;margin:0 0 8px}.mode-link{color:#125e56;font-weight:bold;display:block;margin:6px 0 18px;text-decoration:underline;text-underline-offset:3px}.teacher-access label{display:block;margin:8px 0 2px}.teacher-access input{margin:4px 0}.teacher-access small{display:block;line-height:1.35}.teacher-submit{width:100%;font-weight:bold;margin-top:12px}.teacher-access #teacherMsg{color:#902e19;line-height:1.35;margin-top:8px}.welcome .loginrow button{white-space:nowrap;flex-shrink:0}@media(max-width:550px){.welcome .loginrow{flex-direction:column;align-items:stretch}}.route{display:flex;gap:6px;flex-wrap:wrap}button:hover{filter:brightness(.93)}</style></head>')
 .replace("const missions=","let missions=").replace("const words=","let words=")
 .replaceAll("i===0?20:3","i<40?20:3")
 .replace('function modelState(){return db.records[sid]?.[0]}','function modelState(){return previewMode?undefined:db.records[sid]?.[lesson]}')
