@@ -90,15 +90,16 @@ const examEnds=[3,6,9,12,15,18,23,26,29,32,35,38]
 let examOpen={},examResults={}
 window.examPlan=n=>{if(account&&examEnds[n-1])pdfViewer('exams/exam'+n+'.pdf')}
 function examRange(n){return `Lessons ${examEnds[n-1]-2}–${examEnds[n-1]}`}
+function submittedExam(r){return r?.done===true||r?.total!=null}
 function examTile(i,teacherList=false){
  const n=examEnds.indexOf(i+1)+1
  if(!n)return ''
  const open=examOpen[n],result=examResults[sid]?.[n]
  const name=`Reading Exam ${n}`,range=examRange(n)
  if(teacherList)return `<div class="dest exam-access"><b>${name} · ${range} · 35 marks</b><button class=alt onclick="examControl(${n})">Exam controls</button><button class=alt onclick="openExam(${n},this)">Preview</button><button class="alt" onclick="examPlan(${n})">Lesson Plan PDF</button><button onclick="toggleExam(${n},this)">${open?'Lock exam':'Unlock exam'}</button></div>`
- const score=result?.total!=null?`${result.total} / 35`:result?.started?'In progress':''
+ const score=submittedExam(result)?'Done':result?.started?'In progress':''
  if(view==='passport')return `<div class="panel exam-access"><small>READING ASSESSMENT</small><h3>${name}</h3><p>${range}</p><strong>${score||'Not taken'}</strong></div>`
- return `<button class="country exam-card" ${open&&!account?`onclick="openExam(${n},this)"`:'disabled'}><small>ASSESSMENT · 35 MARKS</small><strong>${name}</strong><span>${range}</span><small>${score?score+' · ':''}${open?(result?.total!=null?'View score':result?.started?'Resume in fullscreen':'Start in fullscreen'):'Locked'}</small>${open&&result?.total==null?'<small>Leaving fullscreen or switching tabs blocks the exam until your teacher unlocks it.</small>':''}</button>`
+ return `<button class="country exam-card" ${open&&!account&&!submittedExam(result)?`onclick="openExam(${n},this)"`:'disabled'}><small>ASSESSMENT · 35 MARKS</small><strong>${name}</strong><span>${range}</span><small>${submittedExam(result)?'Done':open?(result?.started?'Resume in fullscreen':'Start in fullscreen'):'Locked'}</small>${open&&!submittedExam(result)?'<small>Leaving fullscreen or switching tabs blocks the exam until your teacher unlocks it.</small>':''}</button>`
 }
 window.toggleExam=async(n,btn)=>{
  if(!account||!cid||busy)return
@@ -201,7 +202,7 @@ function pausedExam(n,data,active=false){
    if(data){
     status.textContent='Saving your answers and question…'
     const r=await sendStop(data)
-    status.textContent=r.score?'Already submitted. Close to see your score.':r.stale?'Session released.':`Answers saved · ${positionText(data.pos)}`
+    status.textContent=r.score?'Done. Thank you!':r.stale?'Session released.':`Answers saved · ${positionText(data.pos)}`
     data=null
     if(r.score){clearInterval(timer);examResults[sid]??={};examResults[sid][n]=r.score;render();return}
    }
@@ -215,7 +216,7 @@ function pausedExam(n,data,active=false){
  check()
 }
 window.openExam=async(n,btn)=>{
- if(busy||(!sid&&!account))return
+ if(busy||(!sid&&!account)||(!account&&submittedExam(examResults[sid]?.[n])))return
  const teacherView=!!account,group=cid,user=sid,secure=!teacherView&&examResults[sid]?.[n]?.total==null
  btn.disabled=true
  try{
@@ -233,7 +234,7 @@ window.openExam=async(n,btn)=>{
   if(group!==cid||sid!==user||teacherView!==!!account||!btn.isConnected){if(secure)exitScreen();return}
   if(result.blocked){exitScreen();return pausedExam(n,null,result.reason==='active')}
   if(!teacherView&&!result.score&&!result.run)throw Error('Refresh this page to start the exam.')
-  if(result.score&&secure)exitScreen()
+  if(result.score&&secure){exitScreen();examResults[sid]??={};examResults[sid][n]={done:true}}
   showExam(n,result,teacherView)
  }catch(e){if(secure)exitScreen();error(e)}finally{btn.disabled=false}
 }
@@ -307,12 +308,15 @@ function showExam(n,result,preview){
   return `<div class="exam-columns"><article>${passage}</article><div class="answer35">${tab===1?'Choose A, B or C for each gap. Each gap is worth 1 mark.':''}${panel}</div></div>`
  }
  function draw(){
-  const complete=filled()===25
+  if(score){
+   dialog.innerHTML='<div class="exam-paper" style="text-align:center;padding:40px"><h2 role="status">Done. Thank you!</h2><button data-action="close">Close</button></div>'
+   dialog.scrollTop=0
+   return
+  }
   dialog.innerHTML=`<div class="exam-bar"><div><small>ENGLISH EXPLORERS · ${examRange(n)} ${preview?'· TEACHER PREVIEW':''}</small><h2>Reading Exam ${n} · 35 marks</h2></div>${preview?`<button onclick="examPlan(${n})">Lesson Plan PDF</button>`:""}<button data-action="close">${preview||score?'Close':'Exit & block'}</button></div>
-  ${score?`<div class="exam-paper"><h2>Submitted · ${score.total} / 35</h2><p>Vocabulary ${score.v}/10 · Grammar ${score.g}/5 · Text 1 ${score.r1}/10 · Text 2 ${score.r2}/10</p><p>${esc(score.date)} · Your result has been saved.</p></div>`:
-  `<div class="exam-tabs">${titles.map((t,j)=>`<button class="${tab===j?'':'alt'}" data-tab="${j}">${t} · ${j===1?5:10} marks <span id="count${j}">${answers.slice(ranges[j],ranges[j+1]).filter(v=>v!==null).length}/${ranges[j+1]-ranges[j]}</span></button>`).join('')}</div>
+  <div class="exam-tabs">${titles.map((t,j)=>`<button class="${tab===j?'':'alt'}" data-tab="${j}">${t} · ${j===1?5:10} marks <span id="count${j}">${answers.slice(ranges[j],ranges[j+1]).filter(v=>v!==null).length}/${ranges[j+1]-ranges[j]}</span></button>`).join('')}</div>
   <section class="exam-paper">${content()}</section>
-  <div class="exam-foot"><span data-save role="status">${preview?'Preview only · Answers are marked ✓':failed?'Not saved':filled()+' / 25 answered'}</span>${failed?'<button data-action="retry">Retry save</button>':''}${tab?'<button class=alt data-action="back">Back</button>':''}${tab<3||more()?`<button data-action="next">${more()?"Next question":"Next section"} →</button>`:""}${preview?'':`<button data-action="finish" ${complete?'':'disabled'}>Submit exam</button>`}</div>`}`
+  <div class="exam-foot"><span data-save role="status">${preview?'Preview only · Answers are marked ✓':failed?'Not saved':filled()+' / 25 answered'}</span>${failed?'<button data-action="retry">Retry save</button>':''}${tab?'<button class=alt data-action="back">Back</button>':''}${tab<3||more()?`<button data-action="next">${more()?"Next question":"Next section"} →</button>`:""}${preview?'':`<button data-action="finish">Submit exam</button>`}</div>`
   dialog.scrollTop=0
  }
  dialog.onfocusin=e=>{
@@ -322,11 +326,13 @@ function showExam(n,result,preview){
   if(score||sending||e.target.dataset.q===undefined)return
   const j=Number(e.target.dataset.q)
   cursor[tab]=j-ranges[tab]
+  dialog.querySelector('[role=alert]')?.remove?.()
+  dialog.querySelector('.resume-row')?.classList?.remove('resume-row')
   answers[j]=e.target.value===''?null:Number(e.target.value)
   dialog.querySelector('#count'+tab).textContent=answers.slice(ranges[tab],ranges[tab+1]).filter(v=>v!==null).length+'/'+(ranges[tab+1]-ranges[tab])
   if(tab===0)dialog.querySelectorAll('[data-word]').forEach(el=>el.classList.toggle('used35',answers.slice(0,10).includes(Number(el.dataset.word))))
   dialog.querySelectorAll('[data-item]').forEach(b=>b.classList.toggle('done35',answers[ranges[tab]+Number(b.dataset.item)]!=null))
-  if(!preview){dialog.querySelector('[data-action=finish]').disabled=filled()!==25;save()}
+  if(!preview)save()
  }
  function leave(){
   if(guarded&&!score){if(confirm('Leaving will block your exam until your teacher unlocks it. Exit now?'))stop('exit');return}
@@ -341,7 +347,23 @@ function showExam(n,result,preview){
   if(act==='close')return leave()
   if(act==='retry')return save()
   if(act==='finish'){
-   if(preview||filled()!==25||!confirm('Submit all 25 answers for marking? Your answers will be final.'))return
+   if(preview||score)return
+   const missing=answers.findIndex(v=>v==null)
+   if(missing>=0){
+    tab=ranges.findIndex(r=>r>missing)-1
+    cursor[tab]=missing-ranges[tab]
+    draw()
+    const count=25-filled()
+    const field=dialog.querySelector('[data-q="'+missing+'"]')
+    const row=field?.closest?.('fieldset,.exam-gap')
+    row?.classList.add('resume-row')
+    row?.insertAdjacentHTML('beforebegin','<p role="alert" style="font-weight:bold;color:#8c361a">'+count+' unanswered '+(count===1?'question':'questions')+'. Please answer '+positionText(missing)+' before submitting.</p>')
+    field?.focus?.({preventScroll:true})
+    row?.scrollIntoView?.({block:'center'})
+    save()
+    return
+   }
+   if(!confirm('Submit all 25 answers? You have one attempt. You cannot change your answers or take this exam again.'))return
    sending=true;dialog.querySelectorAll('input,select,button').forEach(el=>el.disabled=true)
    return save(true)
   }
