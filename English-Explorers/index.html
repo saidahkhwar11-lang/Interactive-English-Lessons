@@ -86,6 +86,146 @@ function rosterRows(rows){
  if(!id||!name)throw Error('The first row must include ID and Name.')
  return rows.slice(1).map(r=>({id:r[id]||'',name:r[name]||''}))
 }
+const examEnds=[3,6,9,12,15,18,23,26,29,32,35,38]
+let examOpen={},examResults={}
+function examRange(n){return `Lessons ${examEnds[n-1]-2}–${examEnds[n-1]}`}
+function examTile(i,teacherList=false){
+ const n=examEnds.indexOf(i+1)+1
+ if(!n)return ''
+ const open=examOpen[n],result=examResults[sid]?.[n]
+ const name=`Reading Exam ${n}`,range=examRange(n)
+ if(teacherList)return `<div class="dest exam-access"><b>${name} · ${range} · 40 marks</b><button class=alt onclick="openExam(${n},this)">Preview</button><button onclick="toggleExam(${n},this)">${open?'Lock exam':'Unlock exam'}</button></div>`
+ const score=result?.total!=null?`${result.total} / 40`:result?.started?'In progress':''
+ if(view==='passport')return `<div class="panel exam-access"><small>READING ASSESSMENT</small><h3>${name}</h3><p>${range}</p><strong>${score||'Not taken'}</strong></div>`
+ return `<button class="country exam-card" ${open&&!account?`onclick="openExam(${n},this)"`:'disabled'}><small>ASSESSMENT · 40 MARKS</small><strong>${name}</strong><span>${range}</span><small>${score?score+' · ':''}${open?(result?.total!=null?'View score':result?.started?'Resume':'Open'):'Locked'}</small></button>`
+}
+window.toggleExam=async(n,btn)=>{
+ if(!account||!cid||busy)return
+ const group=cid
+ btn.disabled=true
+ try{
+  const state=await rpc('exam_toggle',{exam:n,open:!examOpen[n]})
+  if(cid===group&&account){examOpen[n]=state.open;if(view==='teacher')teacher();say(`Reading Exam ${n} ${state.open?'unlocked':'locked'} for this class.`)}
+ }catch(e){error(e)}finally{btn.disabled=false}
+}
+function examRows(results){
+ return examEnds.flatMap((end,j)=>{
+  const r=results?.[j+1]
+  if(!r)return []
+  return [`<tr><td>Exam ${j+1} · ${examRange(j+1)}</td>${r.total==null?'<td colspan="5">In progress</td>':`<td>${r.v}</td><td>${r.g}</td><td>${r.r}</td><td><b>${r.total}/40</b></td><td>${esc(r.date)}</td>`}</tr>`]
+ }).join('')
+}
+function examTable(results){
+ const rows=examRows(results)
+ return rows?`<section class="exam-results"><h3>Reading exams</h3><table><thead><tr><th>Paper</th><th>Vocab /15</th><th>Grammar /5</th><th>Reading /20</th><th>Total</th><th>Date</th></tr></thead><tbody>${rows}</tbody></table></section>`:''
+}
+window.examCSV=()=>{
+ if(!account)return
+ const rows=[['ID','Name','Class','Exam','Lessons','Status','Vocabulary /15','Grammar /5','Reading /20','Total /40','Date']]
+ for(const s of db.students)examEnds.forEach((end,i)=>{
+  const r=examResults[s.id]?.[i+1]
+  rows.push([s.id,s.name,s.class,i+1,examRange(i+1),r?.total!=null?'Submitted':r?'In progress':examOpen[i+1]?'Not started':'Locked',r?.v,r?.g,r?.r,r?.total,r?.date])
+ })
+ const csv=rows.map(row=>row.map(v=>'"'+String(v??'').replace(/^\s*[=+@-]/,m=>String.fromCharCode(39)+m).replaceAll('"','""')+'"').join(',')).join('\r\n')
+ const link=document.createElement('a')
+ link.href=URL.createObjectURL(new Blob(['\uFEFF',csv],{type:'text/csv;charset=utf-8'}))
+ link.download='reading-exams.csv';link.click();setTimeout(()=>URL.revokeObjectURL(link.href),1000)
+}
+window.openExam=async(n,btn)=>{
+ if(busy||(!sid&&!account))return
+ const teacherView=!!account,group=cid,user=sid
+ btn.disabled=true
+ try{
+  await queue
+  const result=await rpc('exam_read',{exam:n})
+  if(group!==cid||sid!==user||teacherView!==!!account||!btn.isConnected)return
+  showExam(n,result,teacherView)
+ }catch(e){error(e)}finally{btn.disabled=false}
+}
+function showExam(n,result,preview){
+ const p=result.paper,answers=result.responses||Array(25).fill(null)
+ const dialog=document.createElement('dialog')
+ dialog.className='exam-window';dialog.setAttribute('aria-label','Reading Exam '+n)
+ document.body.append(dialog)
+ const titles=['Vocabulary','Grammar','Reading A','Reading B'],ranges=[0,10,15,20,25]
+ let tab=0,score=result.score,sending=false,serial=0,failed=false
+ const filled=()=>answers.filter(v=>v!==null).length
+ const message=txt=>{const el=dialog.querySelector('[data-save]');if(el)el.textContent=txt}
+ function save(final=false){
+  if(preview||score)return
+  const data=answers.slice(),revision=++serial
+  pending++
+  message(final?'Submitting…':'Saving…')
+  queue=queue.then(async()=>{
+   try{
+    const saved=await rpc('exam_save',{exam:n,responses:data,finish:final})
+    if(revision!==serial)return
+    failed=false;score=saved.score
+    examResults[sid]??={};examResults[sid][n]=score||{started:true}
+    if(score)draw()
+    else message('Saved')
+   }catch(e){
+    if(revision===serial){failed=true;sending=false;draw();message('Not saved. '+e.message+' Retry before closing.')}
+   }finally{pending--}
+  })
+  return queue
+ }
+ function choice(j){
+  return `<fieldset><legend>${j+1}. ${j<15?'Gap '+(j-9):esc(p.questions[j-15])}</legend>${p.options[j-10].map((o,k)=>`<label><input type="radio" name="exam${j}" data-q="${j}" value="${k}" ${answers[j]===k?'checked':''}> <b>${'ABC'[k]}.</b> ${esc(o)}${preview&&result.key[j]===k?' ✓':''}</label>`).join('')}</fieldset>`
+ }
+ function content(){
+  if(tab===0)return `<h3>Vocabulary · 15 marks</h3><p>Choose the word or phrase that completes each sentence. Use each once. Each answer is worth 1½ marks.</p><div class="exam-bank">${p.bank.map(w=>`<span>${esc(w)}</span>`).join('')}</div>${p.v.map((q,j)=>{
+   const [left,right]=q.split('___')
+   return `<label class="exam-gap"><b>${j+1}.</b> ${esc(left)}<select data-q="${j}" aria-label="Vocabulary gap ${j+1}"><option value="">Choose…</option>${p.bank.map((w,k)=>`<option value="${k}" ${answers[j]===k?'selected':''}>${esc(w)}</option>`).join('')}</select>${esc(right)} ${preview?`<b>✓ ${esc(p.bank[result.key[j]])}</b>`:''}</label>`
+  }).join('')}`
+  const passage=tab===1?`<h3>Grammar · 5 marks</h3><p>Choose A, B or C for each gap. Each answer is worth 1 mark.</p><div class="exam-text">${esc(p.grammar).replace(/\[(\d)\]/g,'<b>($1) _____</b>')}</div>`:`<h3>${esc(p.titles[tab-2])}</h3><small>Reading ${tab===2?'A':'B'} · 10 marks · 2 marks each</small><div class="exam-text">${p.texts[tab-2].split('~').map(t=>`<p>${esc(t)}</p>`).join('')}</div>`
+  return `<div class="exam-columns"><article>${passage}</article><div>${Array.from({length:5},(_,k)=>choice(ranges[tab]+k)).join('')}</div></div>`
+ }
+ function draw(){
+  const complete=filled()===25
+  dialog.innerHTML=`<div class="exam-bar"><div><small>ENGLISH EXPLORERS · ${examRange(n)} ${preview?'· TEACHER PREVIEW':''}</small><h2>Reading Exam ${n} · 40 marks</h2></div><button data-action="close">${preview||score?'Close':'Save & exit'}</button></div>
+  ${score?`<div class="exam-paper"><h2>Submitted · ${score.total} / 40</h2><p>Vocabulary ${score.v}/15 · Grammar ${score.g}/5 · Reading ${score.r}/20</p><p>${esc(score.date)} · Your result has been saved.</p></div>`:
+  `<div class="exam-tabs">${titles.map((t,j)=>`<button class="${tab===j?'':'alt'}" data-tab="${j}">${t} <span id="count${j}">${answers.slice(ranges[j],ranges[j+1]).filter(v=>v!==null).length}/${ranges[j+1]-ranges[j]}</span></button>`).join('')}</div>
+  <section class="exam-paper">${content()}</section>
+  <div class="exam-foot"><span data-save role="status">${preview?'Preview only · Answers are marked ✓':failed?'Not saved':filled()+' / 25 answered'}</span>${failed?'<button data-action="retry">Retry save</button>':''}${tab?'<button class=alt data-action="back">Back</button>':''}${tab<3?'<button data-action="next">Next →</button>':''}${preview?'':`<button data-action="finish" ${complete?'':'disabled'}>Submit exam</button>`}</div>`}`
+  dialog.scrollTop=0
+ }
+ dialog.onchange=e=>{
+  if(score||sending||e.target.dataset.q===undefined)return
+  const j=Number(e.target.dataset.q)
+  answers[j]=e.target.value===''?null:Number(e.target.value)
+  dialog.querySelector('#count'+tab).textContent=answers.slice(ranges[tab],ranges[tab+1]).filter(v=>v!==null).length+'/'+(ranges[tab+1]-ranges[tab])
+  if(!preview){dialog.querySelector('[data-action=finish]').disabled=filled()!==25;save()}
+ }
+ async function leave(){
+  if(sending&&!score)return
+  if(!preview&&!score){
+   sending=true;dialog.querySelectorAll('input,select,button').forEach(b=>b.disabled=true)
+   await queue
+   if(failed&&!confirm('Some answers were not saved. Close anyway?')){sending=false;draw();return}
+  }
+  dialog.close()
+ }
+ dialog.oncancel=e=>{e.preventDefault();leave()}
+ dialog.onclose=()=>{dialog.remove();if(!preview&&sid)render()}
+ dialog.onclick=async e=>{
+  const b=e.target.closest('button')
+  if(!b||sending&&!score)return
+  const act=b.dataset.action
+  if(act==='close')return leave()
+  if(act==='retry')return save()
+  if(act==='finish'){
+   if(preview||filled()!==25||!confirm('Submit all 25 answers for marking? Your answers will be final.'))return
+   sending=true;dialog.querySelectorAll('input,select,button').forEach(el=>el.disabled=true)
+   return save(true)
+  }
+  if(b.dataset.tab!==undefined)tab=Number(b.dataset.tab)
+  else if(act==='next')tab++
+  else if(act==='back')tab--
+  draw()
+ }
+ draw();dialog.showModal()
+}
 const defaults=structuredClone(db.lessons),baseRender=render,nav=document.querySelector('body>header nav')
 let token=sessionStorage.getItem('ee-session')||'',account=null,cid=null,classes=[],queue=Promise.resolve(),pending=0
 const notice=document.createElement('div')
@@ -98,9 +238,9 @@ async function rpc(op,args={}){
  if(!res.ok||x.error)throw Error(x.error||x.message||'Connection failed')
  return x
 }
-function clearSession(){previewMode=false;silence();sessionStorage.removeItem('ee-session');token='';sid='';account=null;cid=null;classes=[];db={students:[],lessons:structuredClone(defaults),records:{}};view='student';render()}
+function clearSession(){examOpen={};examResults={};previewMode=false;silence();sessionStorage.removeItem('ee-session');token='';sid='';account=null;cid=null;classes=[];db={students:[],lessons:structuredClone(defaults),records:{}};view='student';render()}
 function error(e){if(e.message.includes('Session expired'))clearSession();say(e.message)}
-function apply(x){previewMode=false;silence();
+function apply(x){examOpen=x.examOpen||{};examResults=x.examResults||{};previewMode=false;silence();
  if(x.token){token=x.token;sessionStorage.setItem('ee-session',token)}
  cid=x.cid;classes=x.classes||[];account=x.email||null;sid=account?'':x.students[0].id
  db.students=x.students||[];db.records=x.records||{};db.lessons=defaults.map((l,i)=>{let r=x.lessons?.[i];return {...l,...r?.body,chapter:l.chapter,open:!!r?.open}})
@@ -208,7 +348,7 @@ async function personaliseComment(frame,editor,status,dialog){
   status.textContent='AI-assisted draft · Review before printing'
  }catch{}finally{session?.destroy?.()}
 }
-function progressSheet(student,records,access){
+function progressSheet(student,records,access,exams){
  const rows=defaults.flatMap((l,i)=>{
   if(!activeLesson(i))return []
   const work=records?.[i],done=!!work?.done,open=!!access?.[i]?.open
@@ -230,7 +370,7 @@ function progressSheet(student,records,access){
   return `<tbody><tr class="chapter"><th colspan="5">Chapter ${c} · ${esc(chapterName(c))}<span>${finished.length} / ${items.length} stamps</span></th></tr>${items.map(r=>`<tr><td>${r.num}</td><td>${esc(r.title)}</td><td class="${r.done?'complete':''}">${r.status}</td><td>${r.mark===null?'—':r.mark+' / 20'}</td><td>${esc(r.date||'—')}</td></tr>`).join('')}</tbody>`
  }).join('')
  return `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>English Explorers – ${esc(student.name)} – Term 2</title><style>
- @page{size:A4 portrait;margin:10mm}
+ .exam-results{break-before:page;padding-top:4mm}.exam-results table{table-layout:auto}.exam-results td,.exam-results th{padding:2mm 1mm;text-align:left}.exam-results h3{font-size:15pt}@page{size:A4 portrait;margin:10mm}
  *{box-sizing:border-box}body{font:9pt/1.2 Arial,sans-serif;margin:0;color:#173e3a;font-variant-numeric:tabular-nums}
  main{max-width:190mm;margin:auto}header{border-top:1.2mm solid #b78339;padding:3mm 0 2mm}
  .line,.stats{display:flex;justify-content:space-between;align-items:baseline;gap:3mm}
@@ -252,7 +392,7 @@ function progressSheet(student,records,access){
  <table><colgroup><col style="width:6%"><col style="width:49%"><col style="width:17%"><col style="width:12%"><col style="width:16%"></colgroup>
  <thead><tr><th>No.</th><th>Lesson</th><th>Status</th><th>Mark</th><th>Completed on</th></tr></thead>${sections}</table>
  <p class="note">Only completed lessons count towards the average. A dash means no result has been recorded.</p>
- <footer><p><b>Next step</b> &nbsp; ${nextText}</p><b>Teacher comments</b><p id="comment" data-cue="${esc(cue)}">${esc(draft)}</p></footer>
+ <footer><p><b>Next step</b> &nbsp; ${nextText}</p><b>Teacher comments</b><p id="comment" data-cue="${esc(cue)}">${esc(draft)}</p></footer>${examTable(exams).replace("<h3>Reading exams</h3>",()=>`<h3>English Explorers · Reading exams</h3><p><bdi>${esc(student.name)}</bdi> · ${esc(student.class)} · Term 2 · 2026–2027</p>`)}
  </main></body></html>`
 }
 window.studentReport=async(index,button)=>{
@@ -286,7 +426,7 @@ window.studentReport=async(index,button)=>{
    printButton.disabled=false
    personaliseComment(frame,editor,status,dialog)
   }
-  frame.srcdoc=progressSheet(student,fresh.records?.[student.id],fresh.lessons)
+  frame.srcdoc=progressSheet(student,fresh.records?.[student.id],fresh.lessons,fresh.examResults?.[student.id])
   document.body.append(dialog);dialog.showModal()
  }catch(e){error(e)}
  finally{button.disabled=false;button.textContent='Print report'}
@@ -295,7 +435,7 @@ teacher=()=>{
  const roster=db.students
  $('app').innerHTML=`<section class=hero><div><small>TEACHER CENTRE</small><h2>${esc(classes.find(c=>c.id===cid)?.label||'Create your first class')}</h2>${esc(account)}</div><div>${cid?`<select aria-label="Class" onchange="loadClass(this.value)">${classes.map(c=>`<option value="${c.id}" ${cid===c.id?'selected':''}>${esc(c.label)}</option>`).join('')}</select>`:''}<div class=loginrow><input id=label placeholder="New class name" maxlength=80><button onclick="createClass()">Create class</button></div></div></section>
  ${!cid?'':`<nav>${['Students','Lessons','Progress'].map((t,i)=>`<button class="${teacherTab===i?'':'alt'}" onclick="teacherTab=${i};teacher()">${t}</button>`).join('')}<button class=alt onclick="loadClass()">Refresh</button></nav>
- <section class=panel>${teacherTab===0?`<h2>Class register · ${roster.length}</h2><p>Choose <b>CSV (.csv)</b> or <b>Excel (.xlsx)</b> with <b>ID</b> and <b>Name</b> in the first row. For Arabic names, save as CSV UTF-8. For Excel, use the first worksheet. Format IDs as text to keep leading zeros. Use unique, hard-to-guess IDs and share each one privately. Anyone with the ID can access that student's work.</p><input aria-label="Import Excel or CSV" type=file accept=".xlsx,.csv,text/csv" onchange="uploadRoster(this)"><small>Selecting a file automatically saves up to 1,000 students in this class. Matching IDs update existing names.</small><div class=loginrow><input id=studentId placeholder="Student ID"><input id=studentName placeholder="Full name"><button onclick="addStudent()">Add student</button></div><table><tr><th>ID</th><th>Name</th><th>Report</th></tr>${roster.map((r,j)=>`<tr><td>${esc(r.id)}</td><td>${esc(r.name)}</td><td>${reportButton(r,j)}</td></tr>`).join('')}</table>`:teacherTab===1?`<h2>Lesson access</h2><p>Changes apply to this class only. Finish building a draft to unlock it. Editing closes once work begins.</p><div id=editor></div>${db.lessons.map((l,i)=>!activeLesson(i)?'':`<div class=dest><b>${i+1}. ${esc(l.title)}</b>${i>=40?`<button class=alt onclick="edit(${i})">${ready(l)?'Edit':'Build lesson'}</button>`:`<button class=alt onclick="previewLesson(${i})">Preview</button><button class=alt onclick="planFor(${i})">School plan</button>`}<button ${ready(l)?'':'disabled'} onclick="toggle(${i})">${l.open?'Lock':ready(l)?'Unlock':'Draft'}</button></div>`).join('')}`:`<h2>Marks & progress</h2><button onclick="download()">Download CSV</button>${roster.map((r,j)=>{let entries=Object.entries(db.records[r.id]||{});return `<div class="report-row">${reportButton(r,j)}<details class=worksection><summary>${esc(r.name)} · ${esc(r.id)} · ${entries.filter(([i,v])=>activeLesson(i)&&v.done).length} stamps</summary>${entries.map(([i,v])=>`<p>${activeLesson(i)?esc(db.lessons[i].title):"Archived lesson "+(+i+1)} · ${v.done?`${v.mark}/${+i<40?20:3} · ${esc(v.date)}`:`In progress · Station ${v.station+1}`}</p>`).join('')||'Not started'}</details></div>`}).join('')}`}</section>`}`
+ <section class=panel>${teacherTab===0?`<h2>Class register · ${roster.length}</h2><p>Choose <b>CSV (.csv)</b> or <b>Excel (.xlsx)</b> with <b>ID</b> and <b>Name</b> in the first row. For Arabic names, save as CSV UTF-8. For Excel, use the first worksheet. Format IDs as text to keep leading zeros. Use unique, hard-to-guess IDs and share each one privately. Anyone with the ID can access that student's work.</p><input aria-label="Import Excel or CSV" type=file accept=".xlsx,.csv,text/csv" onchange="uploadRoster(this)"><small>Selecting a file automatically saves up to 1,000 students in this class. Matching IDs update existing names.</small><div class=loginrow><input id=studentId placeholder="Student ID"><input id=studentName placeholder="Full name"><button onclick="addStudent()">Add student</button></div><table><tr><th>ID</th><th>Name</th><th>Report</th></tr>${roster.map((r,j)=>`<tr><td>${esc(r.id)}</td><td>${esc(r.name)}</td><td>${reportButton(r,j)}</td></tr>`).join('')}</table>`:teacherTab===1?`<h2>Lesson access</h2><p>Changes apply to this class only. Finish building a draft to unlock it. Editing closes once work begins.</p><div id=editor></div>${db.lessons.map((l,i)=>!activeLesson(i)?'':`<div class=dest><b>${i+1}. ${esc(l.title)}</b>${i>=40?`<button class=alt onclick="edit(${i})">${ready(l)?'Edit':'Build lesson'}</button>`:`<button class=alt onclick="previewLesson(${i})">Preview</button><button class=alt onclick="planFor(${i})">School plan</button>`}<button ${ready(l)?'':'disabled'} onclick="toggle(${i})">${l.open?'Lock':ready(l)?'Unlock':'Draft'}</button></div>${examTile(i,true)}`).join('')}`:`<h2>Marks & progress</h2><button onclick="download()">Download CSV</button> <button class=alt onclick="examCSV()">Exam CSV</button>${roster.map((r,j)=>{let entries=Object.entries(db.records[r.id]||{});return `<div class="report-row">${reportButton(r,j)}<details class=worksection><summary>${esc(r.name)} · ${esc(r.id)} · ${entries.filter(([i,v])=>activeLesson(i)&&v.done).length} stamps</summary>${entries.map(([i,v])=>`<p>${activeLesson(i)?esc(db.lessons[i].title):"Archived lesson "+(+i+1)} · ${v.done?`${v.mark}/${+i<40?20:3} · ${esc(v.date)}`:`In progress · Station ${v.station+1}`}</p>`).join('')||'No lesson work yet'}${examTable(examResults[r.id])}</details></div>`}).join('')}`}</section>`}`
 }
 teacherTab=0
 ready=l=>db.lessons.indexOf(l)>=0&&db.lessons.indexOf(l)<40||l.objective&&l.vocab&&l.tasks.length===3&&l.tasks.every(t=>t.text&&t.options.length===3&&t.options.every(Boolean))
@@ -581,7 +721,7 @@ function clearInitial(){db.students=[];db.records={};if(token)run('load').then((
 .replace('onclick="go(\'termmap\')">Term map</button></div></div><div class="lesson-layout">','onclick="go(\'termmap\')">${previewMode?"Dashboard":"Term map"}</button></div></div><div class="lesson-layout">')
 .replace('q[1].map((o,j)=>`<button','orderedChoices(q,n,i).map(([o,j],pos)=>`<button')
 .replace('${j})">${o}</button>', '${j})">${q[1].length===3?String.fromCharCode(65+pos)+". ":""}${o}</button>')
-.replace("l.chapter===c?fn(l,i)","activeLesson(i)&&l.chapter===c?fn(l,i)")
+.replace("l.chapter===c?fn(l,i)","activeLesson(i)&&l.chapter===c?fn(l,i)+examTile(i)")
 .replace("db.lessons.filter((l,i)=>rec(i)?.done)","db.lessons.filter((l,i)=>activeLesson(i)&&rec(i)?.done)")
 .replace('${db.lessons.length} destinations explored','${db.lessons.filter((l,i)=>activeLesson(i)).length} destinations explored')
 .replace("db.lessons.map((l,i)=>{let r=db.records[s.id]?.[i];return [s.id","db.lessons.flatMap((l,i)=>{if(!activeLesson(i))return [];let r=db.records[s.id]?.[i];return [[s.id")
