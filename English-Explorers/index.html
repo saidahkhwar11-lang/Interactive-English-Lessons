@@ -124,11 +124,83 @@ saveLesson=i=>{
  if(!body.title||!ready(body))return say('Fill in all lesson fields and three choices per question.')
  run('edit',{n:i,body},'Lesson saved. Unlock it when you are ready.')
 }
+function reportButton(r,index){
+ return `<button class="print-student" aria-label="Print report for ${esc(r.name)}" onclick="studentReport(${index},this)">Print report</button>`
+}
+function progressSheet(student,records,access){
+ const rows=defaults.flatMap((l,i)=>{
+  if(!activeLesson(i))return []
+  const work=records?.[i],done=!!work?.done,open=!!access?.[i]?.open
+  const mark=done&&Number.isFinite(work.mark)?work.mark:null
+  return [{num:i+1,ch:l.chapter,title:chapter[i]?.name||l.title,done,mark,open,
+   status:done?'Completed':!open?'Locked':work?'In progress':'Not started',date:done?work.date:''}]
+ })
+ const completed=rows.filter(r=>r.done),scored=completed.filter(r=>r.mark!==null)
+ const total=scored.reduce((sum,r)=>sum+r.mark,0)
+ const average=scored.length?Math.round(total*1000/(scored.length*20))/10+'%':'—'
+ const available=rows.filter(r=>r.open&&!r.done),started=available.filter(r=>r.status==='In progress')
+ const next=started[0]||available[0]
+ const nextText=next?`${started.length?'Continue':'Start'} Lesson ${next.num} · ${esc(next.title)}`:completed.length===rows.length?'All lessons completed. Review your answers and choose a skill to practise.':'Preview the keywords for a locked lesson while you wait for it to open.'
+ const date=new Date().toLocaleDateString('en-GB',{day:'numeric',month:'short',year:'numeric',timeZone:'Asia/Dubai'})
+ const sections=[3,4].map(c=>{
+  const items=rows.filter(r=>r.ch===c),finished=items.filter(r=>r.done)
+  return `<tbody><tr class="chapter"><th colspan="5">Chapter ${c} · ${esc(chapterName(c))}<span>${finished.length} / ${items.length} stamps</span></th></tr>${items.map(r=>`<tr><td>${r.num}</td><td>${esc(r.title)}</td><td class="${r.done?'complete':''}">${r.status}</td><td>${r.mark===null?'—':r.mark+' / 20'}</td><td>${esc(r.date||'—')}</td></tr>`).join('')}</tbody>`
+ }).join('')
+ return `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>English Explorers – ${esc(student.name)} – Term 2</title><style>
+ @page{size:A4 portrait;margin:10mm}
+ *{box-sizing:border-box}body{font:9pt/1.2 Arial,sans-serif;margin:0;color:#173e3a;font-variant-numeric:tabular-nums}
+ main{max-width:190mm;margin:auto}header{border-top:1.2mm solid #b78339;padding:3mm 0 2mm}
+ .line,.stats{display:flex;justify-content:space-between;align-items:baseline;gap:3mm}
+ .line{font-size:8.5pt}.brand{font-weight:bold;letter-spacing:1px;text-transform:uppercase}
+ h1{font:700 19pt Georgia,serif;margin:1.6mm 0}h2{font-size:12pt;margin:0;overflow-wrap:anywhere}
+ .stats{border-block:1px solid #8eb1a7;background:#edf6f1;padding:2mm 1mm;margin:1mm 0 2mm}
+ .stats div{flex:1;text-align:center;font-size:8pt}.stats b{display:block;font-size:13pt;margin-bottom:.6mm}
+ table{width:100%;border-collapse:collapse;table-layout:fixed;font-size:8.8pt;line-height:1.13}th,td{padding:.43mm 1mm;text-align:left;border-bottom:1px solid #dce5e1;overflow-wrap:anywhere}
+ tr{break-inside:avoid}thead{font-size:8pt}td:first-child,td:nth-child(4),th:nth-child(4){text-align:center}td:last-child,thead th:last-child{text-align:right}
+ .chapter th{padding:1.1mm 1mm;background:#e1eeea;border-block:1px solid #82a59b;font-size:9pt}.chapter span{float:right}
+ .complete{font-weight:bold;color:#11634e}.note{font-size:8pt;color:#445b56;margin:2mm 0}
+ footer{break-inside:avoid;border-top:.6mm solid #b78339;padding-top:2mm}footer p{margin:0 0 2.4mm}
+ .ruled{border-bottom:1px solid #94aaa6;height:6mm}
+ @media screen{td{padding:6px 4px}body{background:#ebf1ef;padding:12px}main{min-width:660px;background:white;padding:18px;box-shadow:0 3px 15px #15352a18;box-sizing:content-box}}
+ </style></head><body><main>
+ <header><div class="line"><b class="brand">Al Reyada School · English Explorers</b><span>Grade 9 General · Term 2 · 2026–2027</span></div>
+ <h1>Student progress report</h1><div class="line"><h2><bdi>${esc(student.name)}</bdi></h2><span>Class <bdi>${esc(student.class)}</bdi> · ${date}</span></div></header>
+ <div class="stats"><div><b>${completed.length} / ${rows.length}</b>Passport stamps</div><div><b>${scored.length?total+' / '+scored.length*20:'—'}</b>Marks earned</div><div><b>${average}</b>Average</div><div><b>${available.length}</b>Open and unfinished</div></div>
+ <table><colgroup><col style="width:6%"><col style="width:49%"><col style="width:17%"><col style="width:12%"><col style="width:16%"></colgroup>
+ <thead><tr><th>No.</th><th>Lesson</th><th>Status</th><th>Mark</th><th>Completed on</th></tr></thead>${sections}</table>
+ <p class="note">Only completed lessons count towards the average. A dash means no result has been recorded.</p>
+ <footer><p><b>Next step</b> &nbsp; ${nextText}</p><b>Teacher comments</b><div class="ruled"></div><div class="ruled"></div></footer>
+ </main></body></html>`
+}
+window.studentReport=async(index,button)=>{
+ if(!account||!cid||view!=='teacher'||busy)return
+ const selected=db.students[index],group=cid,owner=account
+ if(!selected)return
+ button.disabled=true;button.textContent='Loading…'
+ try{
+  const fresh=await rpc('load',{cid:group})
+  if(cid!==group||account!==owner||view!=='teacher'||!button.isConnected)return
+  const student=fresh.students?.find(r=>r.id===selected.id)
+  if(!student||fresh.cid!==group||fresh.email!==owner)throw Error('Please refresh the class register and try again.')
+  const dialog=document.createElement('dialog')
+  dialog.className='report-preview'
+  dialog.setAttribute('aria-label','Student progress report')
+  dialog.innerHTML='<div class="report-actions"><b>Report preview</b><button disabled>Print / Save PDF</button><button class="alt">Close</button></div><iframe title="Individual student report"></iframe>'
+  const frame=dialog.querySelector('iframe'),[printButton,closeButton]=dialog.querySelectorAll('button')
+  closeButton.onclick=()=>dialog.close()
+  dialog.onclose=()=>dialog.remove()
+  printButton.onclick=()=>{frame.contentWindow.focus();frame.contentWindow.print()}
+  frame.onload=()=>{printButton.disabled=false}
+  frame.srcdoc=progressSheet(student,fresh.records?.[student.id],fresh.lessons)
+  document.body.append(dialog);dialog.showModal()
+ }catch(e){error(e)}
+ finally{button.disabled=false;button.textContent='Print report'}
+}
 teacher=()=>{
  const roster=db.students
  $('app').innerHTML=`<section class=hero><div><small>TEACHER CENTRE</small><h2>${esc(classes.find(c=>c.id===cid)?.label||'Create your first class')}</h2>${esc(account)}</div><div>${cid?`<select aria-label="Class" onchange="loadClass(this.value)">${classes.map(c=>`<option value="${c.id}" ${cid===c.id?'selected':''}>${esc(c.label)}</option>`).join('')}</select>`:''}<div class=loginrow><input id=label placeholder="New class name" maxlength=80><button onclick="createClass()">Create class</button></div></div></section>
  ${!cid?'':`<nav>${['Students','Lessons','Progress'].map((t,i)=>`<button class="${teacherTab===i?'':'alt'}" onclick="teacherTab=${i};teacher()">${t}</button>`).join('')}<button class=alt onclick="loadClass()">Refresh</button></nav>
- <section class=panel>${teacherTab===0?`<h2>Class register · ${roster.length}</h2><p>Use the first worksheet of an Excel file with <b>ID</b> and <b>Name</b> headings. Format IDs as text to keep leading zeros. Use unique, hard-to-guess IDs and share each one privately. Anyone with the ID can access that student's work.</p><input aria-label="Import Excel" type=file accept=".xlsx" onchange="excel(this.files[0])"><small>Import updates matching names in this class. Up to 1,000 rows.</small><div class=loginrow><input id=studentId placeholder="Student ID"><input id=studentName placeholder="Full name"><button onclick="addStudent()">Add student</button></div><table><tr><th>ID</th><th>Name</th></tr>${roster.map(r=>`<tr><td>${esc(r.id)}</td><td>${esc(r.name)}</td></tr>`).join('')}</table>`:teacherTab===1?`<h2>Lesson access</h2><p>Changes apply to this class only. Finish building a draft to unlock it. Editing closes once work begins.</p><div id=editor></div>${db.lessons.map((l,i)=>!activeLesson(i)?'':`<div class=dest><b>${i+1}. ${esc(l.title)}</b>${i>=40?`<button class=alt onclick="edit(${i})">${ready(l)?'Edit':'Build lesson'}</button>`:`<button class=alt onclick="previewLesson(${i})">Preview</button><button class=alt onclick="planFor(${i})">School plan</button>`}<button ${ready(l)?'':'disabled'} onclick="toggle(${i})">${l.open?'Lock':ready(l)?'Unlock':'Draft'}</button></div>`).join('')}`:`<h2>Marks & progress</h2><button onclick="download()">Download CSV</button>${roster.map(r=>{let entries=Object.entries(db.records[r.id]||{});return `<details class=worksection><summary>${esc(r.name)} · ${esc(r.id)} · ${entries.filter(([i,v])=>activeLesson(i)&&v.done).length} stamps</summary>${entries.map(([i,v])=>`<p>${activeLesson(i)?esc(db.lessons[i].title):"Archived lesson "+(+i+1)} · ${v.done?`${v.mark}/${+i<40?20:3} · ${esc(v.date)}`:`In progress · Station ${v.station+1}`}</p>`).join('')||'Not started'}</details>`}).join('')}`}</section>`}`
+ <section class=panel>${teacherTab===0?`<h2>Class register · ${roster.length}</h2><p>Use the first worksheet of an Excel file with <b>ID</b> and <b>Name</b> headings. Format IDs as text to keep leading zeros. Use unique, hard-to-guess IDs and share each one privately. Anyone with the ID can access that student's work.</p><input aria-label="Import Excel" type=file accept=".xlsx" onchange="excel(this.files[0])"><small>Import updates matching names in this class. Up to 1,000 rows.</small><div class=loginrow><input id=studentId placeholder="Student ID"><input id=studentName placeholder="Full name"><button onclick="addStudent()">Add student</button></div><table><tr><th>ID</th><th>Name</th><th>Report</th></tr>${roster.map((r,j)=>`<tr><td>${esc(r.id)}</td><td>${esc(r.name)}</td><td>${reportButton(r,j)}</td></tr>`).join('')}</table>`:teacherTab===1?`<h2>Lesson access</h2><p>Changes apply to this class only. Finish building a draft to unlock it. Editing closes once work begins.</p><div id=editor></div>${db.lessons.map((l,i)=>!activeLesson(i)?'':`<div class=dest><b>${i+1}. ${esc(l.title)}</b>${i>=40?`<button class=alt onclick="edit(${i})">${ready(l)?'Edit':'Build lesson'}</button>`:`<button class=alt onclick="previewLesson(${i})">Preview</button><button class=alt onclick="planFor(${i})">School plan</button>`}<button ${ready(l)?'':'disabled'} onclick="toggle(${i})">${l.open?'Lock':ready(l)?'Unlock':'Draft'}</button></div>`).join('')}`:`<h2>Marks & progress</h2><button onclick="download()">Download CSV</button>${roster.map((r,j)=>{let entries=Object.entries(db.records[r.id]||{});return `<div class="report-row">${reportButton(r,j)}<details class=worksection><summary>${esc(r.name)} · ${esc(r.id)} · ${entries.filter(([i,v])=>activeLesson(i)&&v.done).length} stamps</summary>${entries.map(([i,v])=>`<p>${activeLesson(i)?esc(db.lessons[i].title):"Archived lesson "+(+i+1)} · ${v.done?`${v.mark}/${+i<40?20:3} · ${esc(v.date)}`:`In progress · Station ${v.station+1}`}</p>`).join('')||'Not started'}</details></div>`}).join('')}`}</section>`}`
 }
 teacherTab=0
 ready=l=>db.lessons.indexOf(l)>=0&&db.lessons.indexOf(l)<40||l.objective&&l.vocab&&l.tasks.length===3&&l.tasks.every(t=>t.text&&t.options.length===3&&t.options.every(Boolean))
