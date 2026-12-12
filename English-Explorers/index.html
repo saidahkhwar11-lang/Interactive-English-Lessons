@@ -121,18 +121,33 @@ function examTable(results){
  const rows=examRows(results)
  return rows?`<section class="exam-results"><h3>Reading exams</h3><table><thead><tr><th>Paper</th><th>Vocab /10</th><th>Grammar /5</th><th>Text 1 /10</th><th>Text 2 /10</th><th>Total</th><th>Date</th></tr></thead><tbody>${rows}</tbody></table></section>`:''
 }
-window.examCSV=()=>{
+function marksCSV(exams){
  if(!account)return
- const rows=[['ID','Name','Class','Exam','Lessons','Status','Vocabulary /10','Grammar /5','Text 1 /10','Text 2 /10','Total /35','Date']]
- for(const s of db.students)examEnds.forEach((end,i)=>{
-  const r=examResults[s.id]?.[i+1]
-  rows.push([s.id,s.name,s.class,i+1,examRange(i+1),r?.total!=null?'Submitted':r?'In progress':examOpen[i+1]?'Not started':'Locked',r?.v,r?.g,r?.r1,r?.r2,r?.total,r?.date])
+ const cols=exams?examEnds.map((end,i)=>({
+  title:`Reading Exam ${i+1} · ${examRange(i+1)} /35`,max:35,
+  mark:id=>examResults[id]?.[i+1]?.total
+ })):db.lessons.flatMap((lesson,i)=>{
+  if(!activeLesson(i))return []
+  const max=i<40?20:3
+  return [{title:`Lesson ${i+1} · ${lesson.title} /${max}`,max,mark:id=>{
+   const record=db.records[id]?.[i]
+   return record?.done?record.mark:null
+  }}]
  })
+ const maximum=cols.reduce((sum,col)=>sum+col.max,0)
+ const rows=[['ID','Student name','Class',...cols.map(col=>col.title),`Final mark /${maximum}`]]
+ for(const student of db.students){
+  const marks=cols.map(col=>col.mark(student.id))
+  const total=marks.some(v=>v!=null&&v!=='')?marks.reduce((sum,v)=>sum+Number(v??0),0):''
+  rows.push([student.id,student.name,student.class,...marks,total])
+ }
  const csv=rows.map(row=>row.map(v=>'"'+String(v??'').replace(/^\s*[=+@-]/,m=>String.fromCharCode(39)+m).replaceAll('"','""')+'"').join(',')).join('\r\n')
  const link=document.createElement('a')
  link.href=URL.createObjectURL(new Blob(['\uFEFF',csv],{type:'text/csv;charset=utf-8'}))
- link.download='reading-exams.csv';link.click();setTimeout(()=>URL.revokeObjectURL(link.href),1000)
+ link.download=exams?'reading-exams.csv':'explorer-report.csv';link.click();setTimeout(()=>URL.revokeObjectURL(link.href),1000)
 }
+window.lessonCSV=()=>marksCSV(false)
+window.examCSV=()=>marksCSV(true)
 function positionText(pos){
  const part=pos<10?0:pos<15?1:pos<20?2:3
  return ['Vocabulary','Grammar','Text 1','Text 2'][part]+' · Question '+(pos-[0,10,15,20][part]+1)
@@ -601,7 +616,7 @@ teacher=()=>{
  const roster=db.students
  $('app').innerHTML=`<section class=hero><div><small>TEACHER CENTRE</small><h2>${esc(classes.find(c=>c.id===cid)?.label||'Create your first class')}</h2>${esc(account)}</div><div>${cid?`<select aria-label="Class" onchange="loadClass(this.value)">${classes.map(c=>`<option value="${c.id}" ${cid===c.id?'selected':''}>${esc(c.label)}</option>`).join('')}</select>`:''}<div class=loginrow><input id=label placeholder="New class name" maxlength=80><button onclick="createClass()">Create class</button></div></div></section>
  ${!cid?'':`<nav>${['Students','Lessons','Progress'].map((t,i)=>`<button class="${teacherTab===i?'':'alt'}" onclick="teacherTab=${i};teacher()">${t}</button>`).join('')}<button class=alt onclick="loadClass()">Refresh</button></nav>
- <section class=panel>${teacherTab===0?`<h2>Class register · ${roster.length}</h2><p>Choose <b>CSV (.csv)</b> or <b>Excel (.xlsx)</b> with <b>ID</b> and <b>Name</b> in the first row. For Arabic names, save as CSV UTF-8. For Excel, use the first worksheet. Format IDs as text to keep leading zeros. Use unique, hard-to-guess IDs and share each one privately. Anyone with the ID can access that student's work.</p><input aria-label="Import Excel or CSV" type=file accept=".xlsx,.csv,text/csv" onchange="uploadRoster(this)"><small>Selecting a file automatically saves up to 1,000 students in this class. Matching IDs update existing names.</small><div class=loginrow><input id=studentId placeholder="Student ID"><input id=studentName placeholder="Full name"><button onclick="addStudent()">Add student</button></div><table><tr><th>ID</th><th>Name</th><th>Report</th></tr>${roster.map((r,j)=>`<tr><td>${esc(r.id)}</td><td>${esc(r.name)}</td><td>${reportButton(r,j)}</td></tr>`).join('')}</table>`:teacherTab===1?`<h2>Lesson access</h2><p>Changes apply to this class only. Finish building a draft to unlock it. Editing closes once work begins.</p><div id=editor></div>${db.lessons.map((l,i)=>!activeLesson(i)?'':`<div class=dest><b>${i+1}. ${esc(l.title)}</b>${i>=40?`<button class=alt onclick="edit(${i})">${ready(l)?'Edit':'Build lesson'}</button>`:`<button class=alt onclick="previewLesson(${i})">Preview</button><button class=alt onclick="planFor(${i})">School plan</button>`}<button ${ready(l)?'':'disabled'} onclick="toggle(${i})">${l.open?'Lock':ready(l)?'Unlock':'Draft'}</button></div>${examTile(i,true)}`).join('')}`:`<h2>Marks & progress</h2><button onclick="download()">Download CSV</button> <button class=alt onclick="examCSV()">Exam CSV</button>${roster.map((r,j)=>{let entries=Object.entries(db.records[r.id]||{});return `<div class="report-row">${reportButton(r,j)}<details class=worksection><summary>${esc(r.name)} · ${esc(r.id)} · ${entries.filter(([i,v])=>activeLesson(i)&&v.done).length} stamps</summary>${entries.map(([i,v])=>`<p>${activeLesson(i)?esc(db.lessons[i].title):"Archived lesson "+(+i+1)} · ${v.done?`${v.mark}/${+i<40?20:3} · ${esc(v.date)}`:`In progress · Station ${v.station+1}`}</p>`).join('')||'No lesson work yet'}${examTable(examResults[r.id])}</details></div>`}).join('')}`}</section>`}`
+ <section class=panel>${teacherTab===0?`<h2>Class register · ${roster.length}</h2><p>Choose <b>CSV (.csv)</b> or <b>Excel (.xlsx)</b> with <b>ID</b> and <b>Name</b> in the first row. For Arabic names, save as CSV UTF-8. For Excel, use the first worksheet. Format IDs as text to keep leading zeros. Use unique, hard-to-guess IDs and share each one privately. Anyone with the ID can access that student's work.</p><input aria-label="Import Excel or CSV" type=file accept=".xlsx,.csv,text/csv" onchange="uploadRoster(this)"><small>Selecting a file automatically saves up to 1,000 students in this class. Matching IDs update existing names.</small><div class=loginrow><input id=studentId placeholder="Student ID"><input id=studentName placeholder="Full name"><button onclick="addStudent()">Add student</button></div><table><tr><th>ID</th><th>Name</th><th>Report</th></tr>${roster.map((r,j)=>`<tr><td>${esc(r.id)}</td><td>${esc(r.name)}</td><td>${reportButton(r,j)}</td></tr>`).join('')}</table>`:teacherTab===1?`<h2>Lesson access</h2><p>Changes apply to this class only. Finish building a draft to unlock it. Editing closes once work begins.</p><div id=editor></div>${db.lessons.map((l,i)=>!activeLesson(i)?'':`<div class=dest><b>${i+1}. ${esc(l.title)}</b>${i>=40?`<button class=alt onclick="edit(${i})">${ready(l)?'Edit':'Build lesson'}</button>`:`<button class=alt onclick="previewLesson(${i})">Preview</button><button class=alt onclick="planFor(${i})">School plan</button>`}<button ${ready(l)?'':'disabled'} onclick="toggle(${i})">${l.open?'Lock':ready(l)?'Unlock':'Draft'}</button></div>${examTile(i,true)}`).join('')}`:`<h2>Marks & progress</h2><button onclick="lessonCSV()">Lesson CSV</button> <button class=alt onclick="examCSV()">Exam CSV</button>${roster.map((r,j)=>{let entries=Object.entries(db.records[r.id]||{});return `<div class="report-row">${reportButton(r,j)}<details class=worksection><summary>${esc(r.name)} · ${esc(r.id)} · ${entries.filter(([i,v])=>activeLesson(i)&&v.done).length} stamps</summary>${entries.map(([i,v])=>`<p>${activeLesson(i)?esc(db.lessons[i].title):"Archived lesson "+(+i+1)} · ${v.done?`${v.mark}/${+i<40?20:3} · ${esc(v.date)}`:`In progress · Station ${v.station+1}`}</p>`).join('')||'No lesson work yet'}${examTable(examResults[r.id])}</details></div>`}).join('')}`}</section>`}`
 }
 teacherTab=0
 ready=l=>db.lessons.indexOf(l)>=0&&db.lessons.indexOf(l)<40||l.objective&&l.vocab&&l.tasks.length===3&&l.tasks.every(t=>t.text&&t.options.length===3&&t.options.every(Boolean))
