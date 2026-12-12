@@ -208,8 +208,7 @@ function prepareCountry(i){
 }
 window.planFor=i=>{
  if(!activeLesson(i))return
- if(!i)return basePlan()
- const url='chapter'+db.lessons[i].chapter+'/plan'+(i+1)+'.pdf',dialog=document.createElement('dialog')
+ const url='chapter'+db.lessons[i].chapter+'/plan'+(i+1)+'.pdf?year=2026-2027',dialog=document.createElement('dialog')
  dialog.style.cssText='width:95vw;height:92vh;max-width:1200px;padding:12px'
  dialog.innerHTML=`<a class=btn download href="${url}">Download PDF</a> <button onclick="this.closest('dialog').close()">Close</button><iframe title="School lesson plan" src="${url}" style="width:100%;height:82vh;border:0;margin-top:12px"></iframe>`
  dialog.onclose=()=>dialog.remove();document.body.append(dialog);dialog.showModal()
