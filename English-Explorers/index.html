@@ -1,1 +1,164 @@
-<!doctype html><html><head><meta charset="utf-8"><title>English Explorers</title></head><body><script>window.explorerParts=[];</script><script src="parts/part-0.js"></script><script src="parts/part-1.js"></script><script src="parts/part-2.js"></script><script src="parts/part-3.js"></script><script src="parts/part-4.js"></script><script src="parts/part-5.js"></script><script src="parts/part-6.js"></script><script>const html=window.explorerParts.join("").replace(/render\(\);\s*startFreshPreview\(\);\s*if\(new URLSearchParams\(location.search\).has\("preview"\)\)\{startFreshPreview\(\);\}/,"const originalRender=render;const originalTeacher=teacher;let teacherAuthorized=false;\nfunction teacherLogin(){document.getElementById('teacherStatus').textContent='Secure teacher authentication is not connected yet. Please do not enter real student records.';}\nteacher=function(){if(!teacherAuthorized){sid='';view='student';render();return;}originalTeacher();};\nrender=function(){if(!sid&&!teacherAuthorized){view='student';originalRender();const b=document.querySelector('.loginbox');if(b){b.insertAdjacentHTML('afterend','<div class=\"loginbox\" style=\"margin-top:16px\"><label for=\"teacherPassword\">Teacher login</label><div class=\"loginrow\"><input id=\"teacherPassword\" type=\"password\" autocomplete=\"current-password\" placeholder=\"Teacher password\"><button onclick=\"teacherLogin()\">Teacher Center</button></div><small id=\"teacherStatus\" role=\"status\"></small></div>');}document.querySelector('body > header nav').style.display='none';return;}document.querySelector('body > header nav').style.display='';originalRender();};\nconst previousLogin=login;login=function(){const id=document.getElementById('login').value.trim();if(!id||id==='DEMO')return;previousLogin();};\nsid='';view='student';db.students=db.students.filter(s=>s.id!=='DEMO');render();").replace(/<button class=alt onclick="startFreshPreview\(\)">Try lesson 01<\/button>/,"").replace("<small>Preview access: DEMO</small>","");document.open();document.write(html);document.close();</script></body></html>
+<!doctype html><html><head><meta charset="utf-8"><title>English Explorers</title></head><body><script>window.explorerParts=[];</script><script src="parts/part-0.js"></script><script src="parts/part-1.js"></script><script src="parts/part-2.js"></script><script src="parts/part-3.js"></script><script src="parts/part-4.js"></script><script src="parts/part-5.js"></script><script src="parts/part-6.js"></script><script id=cloud type=text/plain>
+async function readSheet(file){
+ if(file.size>8000000)throw Error('Choose an .xlsx file under 8 MB.')
+ const data=await file.arrayBuffer(),d=new DataView(data),u=i=>d.getUint16(i,true),v=i=>d.getUint32(i,true),decode=b=>new TextDecoder().decode(b)
+ let p=data.byteLength-22,files=new Map()
+ while(p>=0&&v(p)!==0x06054b50)p--
+ if(p<0)throw Error('Use an unencrypted Excel .xlsx file.')
+ let count=u(p+10);p=v(p+16)
+ for(let j=0;j<count;j++){
+ const name=decode(data.slice(p+46,p+46+u(p+28))),start=v(p+42),offset=start+30+u(start+26)+u(start+28)
+ files.set(name,[offset,v(p+20),u(p+10)])
+ p+=46+u(p+28)+u(p+30)+u(p+32)
+ }
+ async function xml(name){
+ const [o,n,m]=files.get(name)||[]
+ if(o===undefined)throw Error('Cannot read worksheet. Save as .xlsx and try again.')
+ let stream=new Blob([data.slice(o,o+n)]).stream()
+ if(m)stream=stream.pipeThrough(new DecompressionStream('deflate-raw'))
+ let chunks=[],total=0
+ const reader=stream.getReader()
+ while(true){let {value,done}=await reader.read();if(done)break
+ if((total+=value.length)>16000000){reader.cancel();throw Error('Worksheet too large.')}
+ chunks.push(value)}
+ return new DOMParser().parseFromString(await new Blob(chunks).text(),'application/xml')
+ }
+ const strings=files.has('xl/sharedStrings.xml')?Array.from((await xml('xl/sharedStrings.xml')).querySelectorAll('si'),el=>el.textContent):[]
+ const sheet=(await xml('xl/workbook.xml')).querySelector('sheet'),rid=sheet.getAttributeNS('http://schemas.openxmlformats.org/officeDocument/2006/relationships','id')
+ const target=Array.from((await xml('xl/_rels/workbook.xml.rels')).querySelectorAll('Relationship')).find(r=>r.getAttribute('Id')===rid).getAttribute('Target')
+ const doc=await xml(target.startsWith('/')?target.slice(1):'xl/'+target)
+ const rows=Array.from(doc.querySelectorAll('row'),row=>{
+ let r={}
+ for(let c of row.querySelectorAll('c')){
+ let value=c.querySelector('v')?.textContent??c.querySelector('is')?.textContent??''
+ r[c.getAttribute('r').replace(/\d/g,'')]=(c.getAttribute('t')==='s'?strings[value]:value).trim()
+ }
+ return r
+ }).filter(r=>Object.values(r).some(Boolean))
+ const col=re=>Object.keys(rows[0]||{}).find(k=>re.test(rows[0][k].toLowerCase().replace(/[\s_]+/g,'')))
+ const id=col(/^(student)?id$/),name=col(/^(student|full|studentfull)?name$/)
+ if(!id||!name)throw Error('The first row must include ID and Name.')
+ return rows.slice(1).map(r=>({id:r[id]||'',name:r[name]||''}))
+}
+const defaults=structuredClone(db.lessons),baseRender=render,nav=document.querySelector('body>header nav')
+let token=sessionStorage.getItem('ee-session')||'',account=null,cid=null,classes=[],queue=Promise.resolve(),pending=0
+const notice=document.createElement('div')
+notice.style.cssText='position:sticky;top:0;background:#ffebba;color:#173d3b;text-align:center;z-index:99;white-space:pre-line'
+notice.setAttribute('role','status');document.querySelector('main').before(notice)
+function say(m=''){notice.textContent=m;notice.style.padding=m?'10px':'0'}
+async function rpc(op,args={}){
+ const res=await fetch('https://hobfifobduqslvnagwlb.supabase.co/rest/v1/rpc/explorers_api',{method:'POST',headers:{apikey:'sb_publishable_fbK9aPfpg1rgqy32fPR59A_uxp-kygF','Content-Type':'application/json'},body:JSON.stringify({op,p:{token,cid,...args}}),signal:AbortSignal.timeout(25000)})
+ const x=await res.json()
+ if(!res.ok||x.error)throw Error(x.error||x.message||'Connection failed')
+ return x
+}
+function clearSession(){sessionStorage.removeItem('ee-session');token='';sid='';account=null;cid=null;classes=[];db={students:[],lessons:structuredClone(defaults),records:{}};view='student';render()}
+function error(e){if(e.message.includes('Session expired'))clearSession();say(e.message)}
+function apply(x){
+ if(x.token){token=x.token;sessionStorage.setItem('ee-session',token)}
+ cid=x.cid;classes=x.classes||[];account=x.email||null;sid=account?'':x.students[0].id
+ db.students=x.students||[];db.records=x.records||{};db.lessons=defaults.map((l,i)=>{let r=x.lessons?.[i];return {...l,...r?.body,chapter:l.chapter,open:!!r?.open}})
+ view=account?'teacher':'student';say();render()
+}
+let busy=false
+async function run(op,args={},msg=''){
+ if(busy)return
+ busy=true;say('Connecting…')
+ try{await queue;apply(await rpc(op,args));say(msg);return true}catch(e){error(e)}finally{busy=false}
+}
+window.signout=async()=>{await queue;try{await rpc('logout')}catch(e){say('Signed out on this device.')}clearSession()}
+login=()=>run('student',{id:$('login').value.trim()})
+window.auth=op=>run(op,{email:$('email').value,password:$('pw').value})
+window.loadClass=id=>run('load',{cid:id||cid})
+window.createClass=()=>run('create',{label:$('label').value})
+window.importRows=async rows=>{
+ const seen=new Set()
+ for(let r of rows){if(!/^[\w-]{1,64}$/.test(r.id)||!r.name||seen.has(r.id))throw Error('Missing, invalid or duplicate ID or name. Check row for '+r.id);seen.add(r.id)}
+ if(!rows.length)throw Error('No student rows found.')
+ await run('import',{rows},rows.length+' student records saved.')
+}
+addStudent=()=>importRows([{id:$('studentId').value.trim(),name:$('studentName').value.trim()}]).catch(error)
+toggle=i=>run('toggle',{n:i,open:!db.lessons[i].open})
+saveLesson=i=>{
+ let body={title:$('lt').value.trim(),objective:$('lo').value.trim(),vocab:$('lv').value.trim(),tasks:[0,1,2].map(j=>({text:$('q'+j).value.trim(),options:[0,1,2].map(k=>$('o'+j+k).value.trim()),answer:Number($('a'+j).value)}))}
+ if(!body.title||!ready(body))return say('Fill in all lesson fields and three choices per question.')
+ run('edit',{n:i,body},'Lesson saved. Unlock it when you are ready.')
+}
+teacher=()=>{
+ const roster=db.students
+ $('app').innerHTML=`<section class=hero><div><small>TEACHER CENTRE</small><h2>${esc(classes.find(c=>c.id===cid)?.label||'Create your first class')}</h2>${esc(account)}</div><div>${cid?`<select aria-label="Class" onchange="loadClass(this.value)">${classes.map(c=>`<option value="${c.id}" ${cid===c.id?'selected':''}>${esc(c.label)}</option>`).join('')}</select>`:''}<div class=loginrow><input id=label placeholder="New class name" maxlength=80><button onclick="createClass()">Create class</button></div></div></section>
+ ${!cid?'':`<nav>${['Students','Lessons','Progress'].map((t,i)=>`<button class="${teacherTab===i?'':'alt'}" onclick="teacherTab=${i};teacher()">${t}</button>`).join('')}<button class=alt onclick="loadClass()">Refresh</button></nav>
+ <section class=panel>${teacherTab===0?`<h2>Class register · ${roster.length}</h2><p>Use the first worksheet of an Excel file with <b>ID</b> and <b>Name</b> headings. Format IDs as text to keep leading zeros. Use unique, hard-to-guess IDs and share each one privately. Anyone with the ID can access that student's work.</p><input aria-label="Import Excel" type=file accept=".xlsx" onchange="excel(this.files[0])"><small>Import updates matching names in this class. Up to 1,000 rows.</small><div class=loginrow><input id=studentId placeholder="Student ID"><input id=studentName placeholder="Full name"><button onclick="addStudent()">Add student</button></div><table><tr><th>ID</th><th>Name</th></tr>${roster.map(r=>`<tr><td>${esc(r.id)}</td><td>${esc(r.name)}</td></tr>`).join('')}</table>`:teacherTab===1?`<h2>Lesson access</h2><p>Changes apply to this class only. Finish building a draft to unlock it. Editing closes once work begins.</p><div id=editor></div>${db.lessons.map((l,i)=>`<div class=dest><b>${i+1}. ${esc(l.title)}</b>${i?`<button class=alt onclick="edit(${i})">${ready(l)?'Edit':'Build lesson'}</button>`:`<button class=alt onclick="showPlan()">School plan</button>`}<button ${ready(l)?'':'disabled'} onclick="toggle(${i})">${l.open?'Lock':ready(l)?'Unlock':'Draft'}</button></div>`).join('')}`:`<h2>Marks & progress</h2><button onclick="download()">Download CSV</button>${roster.map(r=>{let entries=Object.entries(db.records[r.id]||{});return `<details class=worksection><summary>${esc(r.name)} · ${esc(r.id)} · ${entries.filter(([i,v])=>v.done).length} stamps</summary>${entries.map(([i,v])=>`<p>${esc(db.lessons[i].title)} · ${v.done?`${v.mark}/${+i?3:20} · ${esc(v.date)}`:`In progress · Station ${v.station+1}`}</p>`).join('')||'Not started'}</details>`}).join('')}`}</section>`}`
+}
+teacherTab=0
+ready=l=>l.objective&&l.vocab&&l.tasks.length===3&&l.tasks.every(t=>t.text&&t.options.length===3&&t.options.every(Boolean))
+render=()=>{
+ nav.innerHTML=account?`<button class=alt onclick="go('teacher')">Dashboard</button><button class=alt onclick="showPlan()">Lesson Plan PDF</button><button class=alt onclick="go('board')">Classroom map</button><button onclick="signout()">Sign out</button>`:sid?`<button class=alt onclick="loadClass()">World map</button><button class=alt onclick="go('passport')">My passport</button><button onclick="signout()">Sign out</button>`:''
+ if(account&&view!=='board')return teacher()
+ baseRender()
+ if(!account&&!sid){
+ document.querySelector('.loginbox').insertAdjacentHTML('afterend',`<form class=loginbox onsubmit="event.preventDefault();auth(event.submitter.value)"><label for=email>Teacher centre</label><input type=email id=email required autocomplete=username placeholder="Email address"><input type=password id=pw required minlength=10 autocomplete=current-password placeholder="Password · 10+ characters"><div class=loginrow><button value=login>Sign in</button><button value=register>Create teacher account</button></div></form>`)
+ }else if(sid){
+ document.querySelector('#app .hero nav')?.remove()
+ if(view==='lesson'&&lesson>0)document.querySelectorAll('.route span').forEach((el,j)=>{let btn=document.createElement('button');btn.className=j===station?'':'alt';btn.textContent=el.textContent;btn.onclick=()=>jump(j);el.replaceWith(btn)})
+ }
+}
+go=v=>{if(sid&&['student','termmap'].includes(v))return loadClass();view=v;render()}
+const originalEnter=enter
+enter=async i=>{
+ if(!sid)return originalEnter(i)
+ if(!await run('load'))return
+ if(!sid||!db.lessons[i].open)return say('This destination is locked.')
+ if(!i){openWork={};originalEnter(i)}else{lesson=i;view='lesson';jump(rec(i)?.station||0)}
+}
+function persist(i,finish=false){
+ const data=structuredClone(rec(i)),user=sid
+ pending++;say('Saving…')
+ queue=queue.then(async()=>{
+ try{
+ if(user!==sid)return
+ const x=await rpc('save',{n:i,data,finish})
+ if(x.done){db.records[user][i]=x;if(view==='lesson'&&lesson===i){if(i===0)modelRender();else go('passport')}}
+ else if(finish)throw Error('Check all required stations.')
+ if(pending===1)say()
+ }catch(e){error(e);if(e.message.includes('locked')){view='student';db.lessons[i].open=false;render()}}
+ finally{pending--}
+ })
+}
+window.addEventListener('beforeunload',e=>{if(pending){e.preventDefault();e.returnValue=true}})
+save=()=>persist(lesson)
+modelNext=()=>{if(modelStep<5)return modelJump(modelStep+1);if(modelState()?.done)return go('passport');modelSave();persist(0,true)}
+function jump(j){station=j;selected=rec(lesson)?.answers?.[j-1]??-1;render()}
+window.choose=j=>{selected=j;recordChoice();render()}
+function recordChoice(){
+ let r=(db.records[sid]??={})[lesson]??={answers:[],station,done:false}
+ if(r.done)return
+ r.station=station
+ if(station&&selected>=0)r.answers[station-1]=selected
+ if(!station)r.reading=true
+ persist(lesson)
+}
+advance=()=>{
+ if(station&&selected<0)return say('Choose an answer first.')
+ recordChoice()
+ const r=rec(lesson)
+ if(r.reading&&[0,1,2].every(j=>Number.isInteger(r.answers[j])))return persist(lesson,true)
+ jump(!r.reading&&station===3?0:station===3?1+[0,1,2].find(j=>r.answers[j]==null):station+1)
+}
+window.excel=async file=>{
+ if(!file)return
+ try{await importRows(await readSheet(file))}catch(e){error(e)}
+}
+clearInitial()
+function clearInitial(){db.students=[];db.records={};if(token)run('load').then(()=>{if(!$('app').children.length)render()});else render()}
+</script><script>const html=window.explorerParts.join("")
+.replace(/let db;try.*?db=db\|\|/,"let db=")
+.replace(/render\(\);\s*startFreshPreview\(\);[^<]+/,()=>document.getElementById('cloud').textContent)
+.replace('<small>Preview access: DEMO</small>','')
+.replace('Interactive prototype · Curriculum map illustration','Grade 9 General · Term 2')
+.replace('selected=${i};render()','choose(${i})')
+.replace('Finish & collect stamp','Save & check stations')
+.replace('String(v).replaceAll','String(v).replace(/^[=+@-]/,m=>String.fromCharCode(39)+m).replaceAll')
+.replace('</head>','<style>.dest{display:flex;align-items:center;gap:8px;flex-wrap:wrap;padding:12px 0;border-bottom:1px solid #dedbcd}.dest b{flex:1;min-width:155px}.hero select{color:#173d3b}.loginbox button{white-space:normal}.loginbox input{background:white;color:#173d3b}table{width:100%;text-align:left}td,th{padding:9px;overflow-wrap:anywhere}form.loginbox{margin-top:12px}.route{display:flex;gap:6px;flex-wrap:wrap}button:hover{filter:brightness(.93)}</style></head>')
+document.open();document.write(html);document.close()
+</script></body></html>
