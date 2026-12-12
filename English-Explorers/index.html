@@ -173,6 +173,41 @@ saveLesson=i=>{
 function reportButton(r,index){
  return `<button class="print-student" aria-label="Print report for ${esc(r.name)}" onclick="studentReport(${index},this)">Print report</button>`
 }
+const practiceTips=["Use the title and opening sentence to predict the main idea, then check your prediction against the last paragraph.","Support one benefit and one drawback of online communication with different details from the story.","Draw an arrow from each pronoun to the noun it replaces. Rewrite any line that could refer to two people.","Listen for who contacts whom, then note how often they speak and why they chose that method.","Write a neutral survey question and check that the tally adds up to the number of replies.","After listening to a message, note the caller, the action requested and the deadline.","Practise a short voicemail that gives your name, the reason for calling and a clear request for a reply.","Use a nearby sentence to explain what “remote” means, then try the word in a new sentence.","Give each paragraph a short heading and underline the detail that best supports it.","Compare two dictionary meanings and explain which one fits the sentence.","Listen for two details that distinguish the visitor from someone wearing similar clothes.","Practise greeting a friend and a visitor. Change the opening and closing to suit each person.","Describe a portrait using “has” for features and “is wearing” for clothes. Ask a partner to identify it.","Pair each main idea in a short essay with an example that directly supports it.","Sort your ideas into advantages and disadvantages, then choose one strong example for each side.","Revise one paragraph for clarity before checking verb forms and punctuation.","Write a respectful reply to a blog post with an opinion, a reason and a practical suggestion.","Compare two greetings and explain how the setting or relationship changes the words you choose.","-","-","Choose a physical activity and explain what thinking it requires. Use two chapter keywords.","Match a heading to a paragraph and point to two phrases that support your choice.","Underline the explanation after “who” or “which” and use it to define the unfamiliar word.","Read the same sentence twice, stressing a different word each time. Explain how the message changes.","Turn “cloud”, “ice” and “sun” into adjectives and explain the spelling change in each pair.","Replay a practice call and identify the speaker, the request and the words used to confirm it.","Write down each appointment offer, cross out the rejected time and repeat the confirmed details.","Listen for “first”, “next” and “finally”, then retell the steps using a verb for each action.","Choose one claim in a post and identify what evidence you would need to check it.","Test both branches of a flowchart with different examples and explain where each path leads.","Describe a body part using “above”, “below” or “between” and ask a partner to identify it.","Change “My knee hurts” to the plural and explain why both the noun and the verb change.","Give a suggestion with “could” and a requirement with “have to” for the same school task.","Listen for an obstacle in a conversation, then offer a realistic alternative and agree on a time.","Describe a picture using only visible details. Mark any guesses separately.","Use a weekly diary to explain when “usually” is more accurate than “always”.","Test every possible survey response to check that each answer fits exactly one range.","Use one survey finding to write a practical suggestion and explain why it would help."]
+function commentDraft(scored,next){
+ if(!scored.length)return next?'Your first completed lesson will give us a starting point. '+practiceTips[next.num-1]:'There are no completed marks yet. Choose a lesson preview and use two keywords in sentences of your own.'
+ const sorted=[...scored].sort((a,b)=>b.mark-a.mark||b.num-a.num)
+ const best=sorted[0],lowest=sorted[sorted.length-1]
+ const target=lowest.mark>=17||lowest.mark===best.mark?best:lowest
+ const evidence=best.mark>=17?`You earned ${best.mark}/20 on “${best.title}”.`:
+ best.mark>=14?`You scored ${best.mark}/20 on “${best.title}”.`:
+ `You completed ${scored.length===1?'one lesson':scored.length+' lessons'}. Let’s build on that work.`
+ const focus=lowest.mark>=17?'Challenge yourself with a new example.':target===best?'':`Let’s revisit Lesson ${target.num}.`
+ return [evidence,focus,practiceTips[target.num-1]].filter(Boolean).join(' ')
+}
+async function personaliseComment(frame,editor,status,dialog){
+ const original=editor.value
+ const sheet=frame.contentDocument
+ const note=sheet.getElementById('comment')
+ const cue=note.dataset.cue
+ if(!cue||!window.LanguageModel)return
+ let session
+ const options={expectedInputs:[{type:'text',languages:['en']}],expectedOutputs:[{type:'text',languages:['en']}]}
+ const current=()=>dialog.isConnected&&editor.value===original&&editor.dataset.edited!=='yes'&&frame.contentDocument===sheet
+ try{
+  if(await window.LanguageModel.availability(options)!=='available'||!current())return
+  session=await window.LanguageModel.create(options)
+  if(!current())return
+  const suggestion=(await session.prompt(`Write one practical English practice instruction for a Grade Nine learner. Rephrase this task in a warm teacher voice using simple British English. Keep the same specific skill and details. Use only one sentence of at most twenty-five words. Do not add scores, praise, names, numbers, headings or claims about the learner. Return the instruction alone. Task: ${cue}`)).trim()
+  if(!current()||suggestion.length<24||suggestion.length>165||/[\d<>#*\n]/.test(suggestion)||!/[.!?]$/.test(suggestion))return
+  const keywords=cue.toLowerCase().match(/[a-z]{5,}/g)||[]
+  if(!keywords.some(k=>suggestion.toLowerCase().includes(k)))return
+  const revised=original.slice(0,-cue.length)+suggestion
+  if(revised.length>editor.maxLength)return
+  note.textContent=editor.value=revised
+  status.textContent='AI-assisted draft · Review before printing'
+ }catch{}finally{session?.destroy?.()}
+}
 function progressSheet(student,records,access){
  const rows=defaults.flatMap((l,i)=>{
   if(!activeLesson(i))return []
@@ -186,6 +221,8 @@ function progressSheet(student,records,access){
  const average=scored.length?Math.round(total*1000/(scored.length*20))/10+'%':'—'
  const available=rows.filter(r=>r.open&&!r.done),started=available.filter(r=>r.status==='In progress')
  const next=started[0]||available[0]
+ const draft=commentDraft(scored,next)
+ const cue=scored.length?practiceTips.find(t=>t!=='-'&&draft.endsWith(t))||'':''
  const nextText=next?`${started.length?'Continue':'Start'} Lesson ${next.num} · ${esc(next.title)}`:completed.length===rows.length?'All lessons completed. Review your answers and choose a skill to practise.':'Preview the keywords for a locked lesson while you wait for it to open.'
  const date=new Date().toLocaleDateString('en-GB',{day:'numeric',month:'short',year:'numeric',timeZone:'Asia/Dubai'})
  const sections=[3,4].map(c=>{
@@ -206,7 +243,7 @@ function progressSheet(student,records,access){
  .chapter th{padding:1.1mm 1mm;background:#e1eeea;border-block:1px solid #82a59b;font-size:9pt}.chapter span{float:right}
  .complete{font-weight:bold;color:#11634e}.note{font-size:8pt;color:#445b56;margin:2mm 0}
  footer{break-inside:avoid;border-top:.6mm solid #b78339;padding-top:2mm}footer p{margin:0 0 2.4mm}
- .ruled{border-bottom:1px solid #94aaa6;height:6mm}
+ #comment{white-space:pre-wrap;overflow-wrap:anywhere;line-height:1.28;margin:1mm 0 0;min-height:8mm} @media print{td{padding:.32mm 1mm}}
  @media screen{td{padding:6px 4px}body{background:#ebf1ef;padding:12px}main{min-width:660px;background:white;padding:18px;box-shadow:0 3px 15px #15352a18;box-sizing:content-box}}
  </style></head><body><main>
  <header><div class="line"><b class="brand">Al Reyada School · English Explorers</b><span>Grade 9 General · Term 2 · 2026–2027</span></div>
@@ -215,7 +252,7 @@ function progressSheet(student,records,access){
  <table><colgroup><col style="width:6%"><col style="width:49%"><col style="width:17%"><col style="width:12%"><col style="width:16%"></colgroup>
  <thead><tr><th>No.</th><th>Lesson</th><th>Status</th><th>Mark</th><th>Completed on</th></tr></thead>${sections}</table>
  <p class="note">Only completed lessons count towards the average. A dash means no result has been recorded.</p>
- <footer><p><b>Next step</b> &nbsp; ${nextText}</p><b>Teacher comments</b><div class="ruled"></div><div class="ruled"></div></footer>
+ <footer><p><b>Next step</b> &nbsp; ${nextText}</p><b>Teacher comments</b><p id="comment" data-cue="${esc(cue)}">${esc(draft)}</p></footer>
  </main></body></html>`
 }
 window.studentReport=async(index,button)=>{
@@ -231,12 +268,24 @@ window.studentReport=async(index,button)=>{
   const dialog=document.createElement('dialog')
   dialog.className='report-preview'
   dialog.setAttribute('aria-label','Student progress report')
-  dialog.innerHTML='<div class="report-actions"><b>Report preview</b><button disabled>Print / Save PDF</button><button class="alt">Close</button></div><iframe title="Individual student report"></iframe>'
+  dialog.innerHTML='<div class="report-actions"><b>Report preview</b><button disabled>Print / Save PDF</button><button class="alt">Close</button></div><div class="comment-panel"><label for="report-note"><b>Teacher comment</b> · Edit for this printout</label><small role="status">Suggested draft · Review before printing</small><textarea id="report-note" rows="3" maxlength="360" dir="auto"></textarea></div><iframe title="Individual student report"></iframe>'
   const frame=dialog.querySelector('iframe'),[printButton,closeButton]=dialog.querySelectorAll('button')
   closeButton.onclick=()=>dialog.close()
   dialog.onclose=()=>dialog.remove()
   printButton.onclick=()=>{frame.contentWindow.focus();frame.contentWindow.print()}
-  frame.onload=()=>{printButton.disabled=false}
+  const editor=dialog.querySelector('textarea'),status=dialog.querySelector('[role=status]')
+  frame.onload=()=>{
+   const note=frame.contentDocument?.getElementById('comment')
+   if(!note)return
+   editor.value=note.textContent
+   editor.oninput=()=>{
+    editor.dataset.edited='yes'
+    note.textContent=editor.value
+    status.textContent='Edited for this printout'
+   }
+   printButton.disabled=false
+   personaliseComment(frame,editor,status,dialog)
+  }
   frame.srcdoc=progressSheet(student,fresh.records?.[student.id],fresh.lessons)
   document.body.append(dialog);dialog.showModal()
  }catch(e){error(e)}
