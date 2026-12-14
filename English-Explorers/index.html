@@ -413,9 +413,33 @@ const notice=document.createElement('div')
 notice.style.cssText='position:sticky;top:0;background:#ffebba;color:#173d3b;text-align:center;z-index:99;white-space:pre-line'
 notice.setAttribute('role','status');document.querySelector('main').before(notice)
 function say(m=''){notice.textContent=m;notice.style.padding=m?'10px':'0'}
+async function explorerFetch(url,options,ms=25000){
+ const ctrl=new AbortController()
+ const timer=setTimeout(()=>ctrl.abort(),ms)
+ try{
+  return await fetch(url,{...options,signal:ctrl.signal,credentials:'omit',referrerPolicy:'no-referrer'})
+ }catch(err){
+  if(navigator.onLine===false)throw Error('This device is offline. Reconnect to the internet and try again.')
+  throw Error(ctrl.signal.aborted?'The connection timed out. Check your connection and try again.':'Could not reach English Explorers. Check your connection or try another permitted network.')
+ }finally{clearTimeout(timer)}
+}
+window.checkExplorerConnection=async button=>{
+ const out=$('connectionResult')
+ button.disabled=true;out.textContent='Checking the website and sign-in service…'
+ try{
+  const [page,api]=await Promise.all([
+   explorerFetch('./index.html',{method:'HEAD',cache:'no-store'},9000).then(r=>r.ok).catch(()=>false),
+   explorerFetch('https://hobfifobduqslvnagwlb.supabase.co/rest/v1/rpc/explorers_api',{method:'POST',headers:{apikey:'sb_publishable_fbK9aPfpg1rgqy32fPR59A_uxp-kygF','Content-Type':'application/json'},body:JSON.stringify({op:'load',p:{}})},9000).then(async r=>{
+    const x=await r.json().catch(()=>null)
+    return x?.message==='Session expired. Sign in again.'?'OK':'Unexpected response ('+r.status+')'
+   }).catch(()=> 'Unreachable')
+  ])
+  out.textContent='Website: '+(page?'OK':'Unreachable')+' · Sign-in service: '+api+'. '+(api==='OK'?'Try signing in again.':page?'Try a private browser window or a different permitted network. On a school laptop, ask IT to check access to hobfifobduqslvnagwlb.supabase.co.':'Check your internet connection and reopen the site.')
+ }finally{button.disabled=false}
+}
 async function rpc(op,args={}){
- const res=await fetch('https://hobfifobduqslvnagwlb.supabase.co/rest/v1/rpc/explorers_api',{method:'POST',headers:{apikey:'sb_publishable_fbK9aPfpg1rgqy32fPR59A_uxp-kygF','Content-Type':'application/json'},keepalive:op==='exam_block',body:JSON.stringify({op,p:{token,cid,...args}}),signal:AbortSignal.timeout(25000)})
- const x=await res.json()
+ const res=await explorerFetch('https://hobfifobduqslvnagwlb.supabase.co/rest/v1/rpc/explorers_api',{method:'POST',headers:{apikey:'sb_publishable_fbK9aPfpg1rgqy32fPR59A_uxp-kygF','Content-Type':'application/json'},keepalive:op==='exam_block',body:JSON.stringify({op,p:{token,cid,...args}})})
+ const x=await res.json().catch(()=>{throw Error('Unexpected network response. Check your connection and try again.')})
  if(!res.ok||x.error)throw Error(x.error||x.message||'Connection failed')
  return x
 }
@@ -436,7 +460,7 @@ async function run(op,args={},msg=''){
 window.signout=async()=>{await queue;try{await rpc('logout')}catch(e){say('Signed out on this device.')}clearSession()}
 login=()=>run('student',{id:$('login').value.trim()})
 async function recoverTeacher(action,credential,passphrase){
- const response=await fetch('https://hobfifobduqslvnagwlb.supabase.co/rest/v1/rpc/explorers_recovery',{method:'POST',headers:{apikey:'sb_publishable_fbK9aPfpg1rgqy32fPR59A_uxp-kygF','Content-Type':'application/json'},body:JSON.stringify({action,credential,passphrase}),cache:'no-store',signal:AbortSignal.timeout(25000)})
+ const response=await explorerFetch('https://hobfifobduqslvnagwlb.supabase.co/rest/v1/rpc/explorers_recovery',{method:'POST',headers:{apikey:'sb_publishable_fbK9aPfpg1rgqy32fPR59A_uxp-kygF','Content-Type':'application/json'},body:JSON.stringify({action,credential,passphrase}),cache:'no-store'})
  const data=await response.json()
  if(!response.ok||data.error)throw Error(data.error||'Unable to connect. Please try again.')
  return data
@@ -504,7 +528,8 @@ function attachTeacherForm(){
  <small id="pwHelp">${register?'Use at least 10 characters. Choose a password just for English Explorers.':'Use your English Explorers password.'}</small>
  <div id="teacherMsg" role="alert"></div>
  <button class="teacher-submit" type="submit">${register?'Create teacher account':'Sign in'}</button>
- ${register?'':'<a class="mode-link" href="?reset=1">Forgot password?</a>'}`
+ ${register?'':'<a class="mode-link" href="?reset=1">Forgot password?</a>'}
+ <button type="button" class="alt" onclick="checkExplorerConnection(this)">Check connection</button><p id="connectionResult" role="status" style="font-size:15px;overflow-wrap:anywhere"></p>`
  box.insertAdjacentElement(register||window.location.search.includes('signin=1')?'beforebegin':'afterend',form)
  const submit=form.querySelector('button')
  form.addEventListener('submit',async event=>{
