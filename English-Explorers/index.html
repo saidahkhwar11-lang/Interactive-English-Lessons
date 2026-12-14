@@ -435,9 +435,64 @@ async function run(op,args={},msg=''){
 }
 window.signout=async()=>{await queue;try{await rpc('logout')}catch(e){say('Signed out on this device.')}clearSession()}
 login=()=>run('student',{id:$('login').value.trim()})
+async function recoverTeacher(action,credential,passphrase){
+ const response=await fetch('https://hobfifobduqslvnagwlb.supabase.co/rest/v1/rpc/explorers_recovery',{method:'POST',headers:{apikey:'sb_publishable_fbK9aPfpg1rgqy32fPR59A_uxp-kygF','Content-Type':'application/json'},body:JSON.stringify({action,credential,passphrase}),cache:'no-store',signal:AbortSignal.timeout(25000)})
+ const data=await response.json()
+ if(!response.ok||data.error)throw Error(data.error||'Unable to connect. Please try again.')
+ return data
+}
+window.backupTeacherCode=()=>{
+ if(!account)return
+ const box=monitorBox('Teacher recovery code'),panel=box.querySelector('section')
+ panel.innerHTML=`<p>Create a single-use code to reset your password later. It expires in one year and replaces any previous code.</p><form method="post"><label>Current English Explorers password<input type="password" required autocomplete="current-password"></label><p role="alert"></p><button type="submit">Create recovery code</button></form>`
+ const form=panel.querySelector('form')
+ form.onsubmit=async e=>{
+  e.preventDefault()
+  const button=form.querySelector('button')
+  button.disabled=true
+  try{
+   const data=await recoverTeacher('issue',token,form.querySelector('input').value)
+   panel.innerHTML='<p>Save this code privately before closing. You can use it once under Forgot password?</p><input aria-label="Recovery code" readonly onclick="this.select()">'
+   panel.querySelector('input').value=data.code
+   panel.querySelector('input').select()
+  }catch(err){form.querySelector('p').textContent=err.message;button.disabled=false}
+ }
+}
+function resetTeacherForm(box){
+ const form=document.createElement('form')
+ form.className='loginbox teacher-access'
+ form.method='post'
+ form.innerHTML=`<h3>Reset teacher password</h3>
+ <p>Use your saved recovery code or a one-time code from the site administrator. No code? Contact the administrator privately.</p>
+ <label for="recovery">Recovery code</label><input id="recovery" type="password" autocomplete="one-time-code" required maxlength="128">
+ <label for="newpass">New password</label><input id="newpass" type="password" required minlength="10" autocomplete="new-password">
+ <small>Use at least 10 characters.</small>
+ <label for="again">Confirm new password</label><input id="again" type="password" required minlength="10" autocomplete="new-password">
+ <div id="teacherMsg" role="alert"></div><button class="teacher-submit" type="submit">Reset password</button>
+ <a class="mode-link" href="?signin=1">Back to sign in</a>`
+ box.insertAdjacentElement('beforebegin',form)
+ form.onsubmit=async e=>{
+  e.preventDefault()
+  const pw=$('newpass').value,msg=$('teacherMsg'),button=form.querySelector('button')
+  if(pw!==$('again').value){msg.textContent='The two passwords must match.';return}
+  if([...pw].length<10||new TextEncoder().encode(pw).length>72){msg.textContent='Use at least 10 characters and no more than 72 bytes.';return}
+  button.disabled=true;msg.textContent='Resetting password…'
+  try{
+   const data=await recoverTeacher('reset',$('recovery').value.trim(),pw)
+   if(!data.email)throw Error('Please try again.')
+   sessionStorage.removeItem('ee-session')
+   history.replaceState(null,'',window.location.pathname+'?signin=1')
+   form.remove();attachTeacherForm()
+   $('email').value=data.email
+   $('teacherMsg').textContent='Password reset. Sign in with your new password. Then choose Recovery code to save a spare.'
+   $('pw').focus()
+  }catch(err){msg.textContent=err.message;button.disabled=false}
+ }
+}
 function attachTeacherForm(){
  const register=new URLSearchParams(window.location.search).get('register')==='1'
  const box=document.querySelector('.loginbox')
+ if(new URLSearchParams(window.location.search).get('reset')==='1')return resetTeacherForm(box)
  const form=document.createElement('form')
  form.className='loginbox teacher-access'
  form.id='teacher-access'
@@ -448,7 +503,8 @@ function attachTeacherForm(){
  <label for="pw">${register?'Choose a new password':'Password'}</label><input type="password" id="pw" required minlength="10" autocomplete="${register?'new-password':'current-password'}" aria-describedby="pwHelp">
  <small id="pwHelp">${register?'Use at least 10 characters. Choose a password just for English Explorers.':'Use your English Explorers password.'}</small>
  <div id="teacherMsg" role="alert"></div>
- <button class="teacher-submit" type="submit">${register?'Create teacher account':'Sign in'}</button>`
+ <button class="teacher-submit" type="submit">${register?'Create teacher account':'Sign in'}</button>
+ ${register?'':'<a class="mode-link" href="?reset=1">Forgot password?</a>'}`
  box.insertAdjacentElement(register||window.location.search.includes('signin=1')?'beforebegin':'afterend',form)
  const submit=form.querySelector('button')
  form.addEventListener('submit',async event=>{
@@ -471,7 +527,7 @@ function attachTeacherForm(){
    apply(response)
    if(register)say('Your teacher account is ready. Create your first class below.')
   }catch(e){
-   message.textContent=e.message==='Check your email and password.'?'Check your email and password. If you are new, select Create an account above.':e.message
+   message.textContent=e.message==='Check your email and password.'?'Check your email and password or select Forgot password?':e.message
    if(e.message.startsWith('Email already registered'))message.textContent='This email already has an English Explorers account. Select Sign in above.'
   }finally{busy=false;submit.disabled=false;submit.textContent=label}
  })
@@ -622,7 +678,7 @@ teacherTab=0
 ready=l=>db.lessons.indexOf(l)>=0&&db.lessons.indexOf(l)<40||l.objective&&l.vocab&&l.tasks.length===3&&l.tasks.every(t=>t.text&&t.options.length===3&&t.options.every(Boolean))
 render=()=>{
  if(lessonScreen&&view!=='lesson'){lessonScreen=false;exitScreen()}
- nav.innerHTML=account?`<button class=alt onclick="go('teacher')">Dashboard</button><button class=alt onclick="showPlan()">Lesson Plan PDF</button><button class=alt onclick="go('board')">Classroom map</button><button onclick="signout()">Sign out</button>`:sid?`<button class=alt onclick="loadClass()">World map</button><button class=alt onclick="go('passport')">My passport</button><button onclick="signout()">Sign out</button>`:''
+ nav.innerHTML=account?`<button class=alt onclick="go('teacher')">Dashboard</button><button class=alt onclick="showPlan()">Lesson Plan PDF</button><button class=alt onclick="go('board')">Classroom map</button><button class=alt onclick="backupTeacherCode()">Recovery code</button><button onclick="signout()">Sign out</button>`:sid?`<button class=alt onclick="loadClass()">World map</button><button class=alt onclick="go('passport')">My passport</button><button onclick="signout()">Sign out</button>`:''
  if(account&&view!=='board')return teacher()
  baseRender()
  if(!account&&!sid){
@@ -909,7 +965,7 @@ modelRender=()=>{
  if(modelState()?.done)document.querySelectorAll('.taskcheck input,.checkpoint button').forEach(el=>el.disabled=true)
 }
 clearInitial()
-function clearInitial(){db.students=[];db.records={};if(token)run('load').then(()=>{if(!$('app').children.length)render()});else render()}
+function clearInitial(){db.students=[];db.records={};if(token&&new URLSearchParams(window.location.search).get('reset')!=='1')run('load').then(()=>{if(!$('app').children.length)render()});else render()}
 </script><script>const html=window.explorerParts.join("")
 .replace(/let db;try.*?db=db\|\|/,"let db=")
 .replace(/render\(\);\s*startFreshPreview\(\);[^<]+/,()=>document.getElementById('cloud').textContent)
